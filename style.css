@@ -80,7 +80,7 @@ body.home .navin .search{visibility:hidden}
 
 .net{padding:8px 16px;text-align:center;font-size:13px;background:var(--soft);border-bottom:1px solid var(--line)}
 .net button{margin-left:8px;cursor:pointer}
-.morefilters,.phoneonly{display:none}
+.filters .morefilters,.phoneonly{display:none}
 .nav{padding-top:env(safe-area-inset-top,0px)}
 @media(max-width:760px){
   input,select,textarea{font-size:16px!important}
@@ -89,7 +89,7 @@ body.home .navin .search{visibility:hidden}
   .phoneonly a{flex:1;text-align:center;text-decoration:none}
 }
 @media(max-width:600px){
-  .morefilters{display:block;flex:1 1 40%}
+  .filters .morefilters{display:block;flex:1 1 40%}
   .filters:not(.open) :is(#grade,#evType,#evRegion){display:none}
   .filters.open .morefilters{display:none}
 }
@@ -118,6 +118,13 @@ body.home .navin .search{visibility:hidden}
 .help dt{font-weight:700}
 .help dd{margin:0;color:var(--mute)}
 @media(max-width:760px){.star{min-width:40px;min-height:40px;margin:-8px -4px}}
+
+.links svg{display:none;width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:760px){
+  .links svg{display:block}
+  .links a{flex-direction:column;align-items:center;gap:3px}
+  body{padding-bottom:calc(68px + env(safe-area-inset-bottom,0px))}
+}
 
 /* cards & headings */
 .panel{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:16px}
@@ -253,7 +260,7 @@ details[open] summary::before{content:"▾"}
   body.home .theme{margin-left:auto}
   body:not(.home) .navin .search{flex:1 1 0}
   .hero .search{flex:1 1 100%}
-  body{padding-bottom:60px}
+
 }
 @media(max-width:600px){
   table{font-size:13px}
