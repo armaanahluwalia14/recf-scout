@@ -218,6 +218,7 @@ async function load() {
   for (const list of byEvent.values()) list.sort(cmp);
   for (const list of byTeam.values()) list.sort(cmp);
   D = { raw, events, teams, teamKey, matches, byEvent, byTeam, regsE, regsT, rankE, skillE, skillT, cmp, generated: raw.generated_at };
+  $('.site-note').textContent = `Unofficial scouting app. Not affiliated with RECF. Results updated ${fmtDate(raw.generated_at.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })}.`;
 }
 
 const isCoop = (m) => m.blue.length === 0 && m.bs == null;
@@ -394,6 +395,17 @@ const teamLink = (id, opts = {}) => { const t = D.teams.get(id); if (!t) return 
 const teamChip = (id, me) => { const t = D.teams.get(id); return t ? `<a class="tm ${me && me.includes(id) ? 'me' : ''}" href="#team-${id}">${esc(t.number)}</a>` : ''; };
 const eventLink = (id) => { const e = D.events.get(id); return e ? `<a class="tm" href="#event-${id}" style="font-weight:600;white-space:normal">${esc(e.name)}</a>` : ''; };
 const count = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+const dayFrom = (n) => { const d = new Date(Date.now() + n * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const cancelled = (e) => /cancel/i.test(`${e.name} ${e.status || ''}`);
+const dayLabel = (s) => (s === TODAY ? 'Today' : fmtDate(s));
+// Running now or about to: today, tomorrow, or a day or two ago without a champion yet. Leagues run for weeks.
+const onNow = (e, champs) => !cancelled(e) && e.start <= dayFrom(1) && (e.kind === 'league' ? e.start >= dayFrom(-90) : e.start >= dayFrom(-2) && !champs.some((c) => c.teams.length));
+const HELP = `<details class="help"><summary>What do these numbers mean?</summary><dl>
+  <dt>TrueSkill</dt><dd>A rating from match wins and losses. Higher is better, and it stays cautious until a team has played several matches.</dd>
+  <dt>OPR</dt><dd>An estimate of the points a team adds in a match.</dd>
+  <dt>CCWM</dt><dd>Points a team adds minus the points it lets opponents score. Above zero is good.</dd>
+  <dt>W-L-T</dt><dd>Wins, losses and ties.</dd>
+  <dt>Skills</dt><dd>Best skills challenge score: driver plus programming.</dd></dl></details>`;
 const place = (o) => [o.city, o.region].filter(Boolean).join(', ');
 const fig = (v, l) => `<div class="f"><b>${v}</b><span>${esc(l)}</span></div>`;
 const starBtn = (t) => `<button class="star" data-act="star" data-team="${t.id}" aria-pressed="${starred(t)}" title="Pin to Home" aria-label="Pin ${esc(t.number)}">★</button>`;
@@ -464,6 +476,8 @@ function viewHome() {
   const teams = Object.values(notes()).filter((n) => n.star).map((n) => D.teamKey.get(`${n.prog}|${n.number}`)).filter(Boolean);
   const skus = pinned();
   const events = [...D.events.values()].filter((e) => skus.includes(e.sku)).sort((a, b) => (a.start < b.start ? -1 : 1));
+  const week = [...D.events.values()].filter((e) => e.start >= TODAY && e.start <= dayFrom(7) && !cancelled(e) && (D.regsE.get(e.id) || []).length)
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : D.regsE.get(b.id).length - D.regsE.get(a.id).length)).slice(0, 5);
   const teamRow = (t) => {
     const s = stat(t.id);
     const next = (D.regsT.get(t.id) || []).map((id) => D.events.get(id)).filter((e) => e && !e.played && e.start >= TODAY).sort((a, b) => (a.start < b.start ? -1 : 1))[0];
@@ -483,9 +497,12 @@ function viewHome() {
     <p class="phoneonly"><a class="btn ghost" href="#compare">Compare teams</a> <a class="btn ghost" href="#notes">My notes</a></p>
     ${D.events.has(watched()?.ev) ? queueBox(watched().ev) : ''}
     <p class="acct small"><a href="#account">${window.scoutAccount?.user() ? `Signed in as ${esc(window.scoutAccount.user())}` : 'Sign in to keep your pins on every device'}</a></p>
+    ${teams.length || events.length ? '' : '<p class="intro">Scouting for RECF robotics: team stats, match schedules, predictions and alerts when it is time to queue. Start by searching for your team or school.</p>'}
     <div class="grid2 even">
       <div class="panel"><h3>Pinned teams</h3>${teams.map(teamRow).join('') || '<p class="muted small">Search for a team, open it and tap ★ to pin it here.</p>'}</div>
       <div class="panel"><h3>Pinned events</h3>${events.map(eventRow).join('') || '<p class="muted small">Open an event and tap ★ to pin it here. <a href="#events">Browse events</a></p>'}</div>
+      <div class="panel"><h3>This week</h3>${week.map(eventRow).join('') || '<p class="muted small">Nothing in the next seven days.</p>'}<p class="small" style="margin:10px 0 0"><a href="#events">All events</a></p></div>
+      ${leaderboard('ACH')}
     </div>`;
   bindSearch($('#hsearch'));
 }
@@ -519,14 +536,14 @@ function viewEvents() {
   let list = [...D.events.values()].filter((e) =>
     (!grade || eventGrades(e.id).has(grade)) &&
     (!UI.evProg || e.prog === UI.evProg) && (!UI.evRegion || e.region === UI.evRegion) &&
-    (UI.evTab === 'upcoming' ? !e.played && (e.start >= TODAY || e.ahead) : e.played));
+    (UI.evTab === 'upcoming' ? !e.played && !cancelled(e) && (e.start >= TODAY || e.ahead) : e.played));
   const types = TYPES.map(([k, label, test]) => ({ k, label, n: list.filter(test).length })).filter((t) => t.n || t.k === UI.evType);
   const inType = typeTest(UI.evType);
   if (inType) list = list.filter(inType);
   list.sort((a, b) => (UI.evTab === 'upcoming' ? (a.start < b.start ? -1 : 1) : (a.start > b.start ? -1 : 1)));
   const row = (e) => {
     const n = (D.regsE.get(e.id) || []).length;
-    return `<a class="ev" href="#event-${e.id}"><b>${esc(e.name)}</b><span class="meta">${tagP(e.prog)} <span>${esc(place(e))}</span>${n ? `<span>${count(n, 'team')}</span>` : ''}</span><time>${esc(fmtDate(e.start))}</time></a>`;
+    return `<a class="ev" href="#event-${e.id}"><b>${esc(e.name)}</b><span class="meta">${tagP(e.prog)} <span>${esc(place(e))}</span>${n ? `<span>${count(n, 'team')}</span>` : ''}</span><time>${esc(dayLabel(e.start))}</time></a>`;
   };
   const pick = (id, label, all, options, on) => `<select id="${id}" aria-label="${label}"><option value="">${all}</option>${options.map(([v, l]) => `<option value="${esc(v)}" ${on === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   view.innerHTML = `
@@ -542,7 +559,7 @@ function viewEvents() {
     </div>
     <div class="panel"><div class="list">${list.slice(0, evShown).map(row).join('') || '<div class="empty">No events match these filters.</div>'}</div>
       ${list.length > evShown ? `<button class="btn ghost more" data-act="evmore">Show more</button>` : ''}</div>
-    <p class="foot">Results synced ${esc(fmtDate(D.generated.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' }))}</p>`;
+`;
   bindSearch($('#hsearch'));
 }
 
@@ -562,7 +579,7 @@ function viewEvent(id, tab) {
   view.innerHTML = `
     <div class="head"><div><div class="sub" style="margin:0 0 8px">${tagP(e.prog)} <span>${esc(fmtDate(e.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}</span> <span>${esc(place(e))}</span> ${e.qual ? `<span class="pill">${esc(e.qual)}</span>` : ''} ${e.status ? `<span class="pill">${esc(e.status)}</span>` : ''}</div><h1>${esc(e.name)} ${pinBtn(e)}</h1><div class="sub">${esc(e.sku)} · ${regs.length} teams${upcoming ? ` · ${regs.filter((t) => stat(t).games || stat(t).opr != null).length} have played this season` : ''}</div></div></div>
     ${champs.map((c) => `<div class="champ">Champions${champs.length > 1 ? ' · division ' + c.div : ''} ${c.teams.length ? c.teams.map((t) => teamLink(t, { name: false })).join(' ') : '<span>not decided</span>'}<small>${esc(c.detail)}</small></div>`).join('')}
-    ${watched()?.ev === id || e.kind === 'league' || e.start >= new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10) ? queueBox(id) : ''}
+    ${watched()?.ev === id || onNow(e, champs) ? queueBox(id) : e.start > dayFrom(1) && !cancelled(e) ? '<p class="muted small">Queue alerts can be turned on here the day before the event.</p>' : ''}
     <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-act="evt" data-ev="${id}" data-v="${k}" aria-selected="${tab === k}">${esc(l)}</button>`).join('')}</div>
     ${['teams', 'rankings', 'skills', 'preview'].includes(tab) ? `<div class="chips">${grade.html}</div>` : ''}
     <div id="evbody"></div>`;
@@ -729,8 +746,8 @@ function fieldPreview(id, regs) {
     { k: 'note', h: '', r: (r) => { const t = D.teams.get(r.t); const n = noteOf(t); return `${starBtn(t)}${n && n.text ? '<span class="pill">note</span>' : ''}`; } },
   ];
   if (!regs.length) return '<div class="empty">RECFevents.org lists no signed-up teams for this event yet.</div>';
-  const about = e.played ? '' : `<p class="muted small" style="margin:0 0 10px">Season rank is out of all ${esc(PROG[e.prog])} teams. #1 is best.</p>`;
-  return `${about}<div class="panel">${table(cols, sortTable(rows, cols, key), key, 'fp')}</div>`;
+  const about = e.played ? '' : `<p class="muted small hide-s" style="margin:0 0 10px">Season rank is out of all ${esc(PROG[e.prog])} teams. #1 is best.</p>`;
+  return `${about}${HELP}<div class="panel">${table(cols, sortTable(rows, cols, key), key, 'fp')}</div>`;
 }
 
 function picklist(id, regs) {
@@ -815,6 +832,7 @@ function viewTeam(id) {
       ${fig(s.skills || '–', `best skills${skillsBoard(t.prog, '').find((r) => r.t.id === id) ? ` · #${skillsBoard(t.prog, '').find((r) => r.t.id === id).rank} in ${PROG[t.prog]}` : ''}`)}
       ${fig(s.titles.length, s.titles.length === 1 ? 'tournament title' : 'tournament titles')}
     </div>
+    ${HELP}
     ${prosConsPanel(t, s)}
     <div class="grid2">
       <div class="stackv">
@@ -896,6 +914,7 @@ function viewRankings(prog) {
   const page = Math.min(UI.rkPage || 0, Math.max(0, Math.ceil(sorted.length / 100) - 1));
   view.innerHTML = `
     <div class="head"><div><h1>${esc(PROG[prog])} rankings</h1><div class="sub">${coop ? 'Ranked by OPR: points a team adds per match.' : 'Ranked by TrueSkill, from match wins and losses.'}</div></div></div>
+    ${HELP}
     <div class="tabs">${['ACH', 'ENG', 'ADC', 'PRO', 'INS'].map((p) => `<a href="#rankings-${p}" aria-selected="${p === prog}">${esc(PROG[p])}</a>`).join('')}</div>
     <div class="chips">${grade.html}<select id="rkRegion" aria-label="Region"><option value="">All regions</option>${[...regions].sort().map((r) => `<option ${UI.rkRegion === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select><input type="search" id="rkQ" placeholder="Filter teams" value="${esc(UI.rkQ || '')}" style="flex:1 1 200px"></div>
     <div class="panel">${rows.length ? table(cols, sorted.slice(page * 100, page * 100 + 100), key, 'rk') : '<div class="empty">No teams with results in this program yet.</div>'}
@@ -917,20 +936,19 @@ function meetings(red, blue) {
 function viewPredict(seed) {
   setNav('predict');
   const st = store.get('pred', null) || (() => {
-    // Open with an example: the top four Achieve teams, 1+4 against 2+3.
-    const top = [...seasonStats().values()].filter((s) => s.prog === 'ACH' && s.rank).sort((a, b) => a.rank - b.rank).slice(0, 4).map((s) => D.teams.get(s.id).number);
-    return { prog: 'ACH', red: [top[0] || '', top[3] || ''], blue: [top[1] || '', top[2] || ''] };
+    const mine = Object.values(notes()).find((n) => n.star && ['ACH', 'ENG', 'ADC'].includes(n.prog));
+    return { prog: mine?.prog || 'ACH', red: [mine?.number || '', ''], blue: ['', ''] };
   })();
   if (seed) { const t = D.teams.get(seed); if (t) { st.prog = t.prog; st.red[0] = t.number; } }
   const coop = progCoop(st.prog);
   view.innerHTML = `
     <div class="head"><div><h1>Match predictor</h1><div class="sub">${coop ? 'Predicts the shared score of a partnership from each team\'s latest OPR.' : 'Predicts scores from each team\'s latest OPR, and the win chance from TrueSkill.'}</div></div></div>
     <div class="chips">${['ACH', 'ENG', 'ADC'].map((p) => `<button class="chip" data-act="pprog" data-v="${p}" aria-pressed="${st.prog === p}">${esc(PROG[p])}</button>`).join('')}</div>
+    <div id="pout" class="panel" style="margin-bottom:14px"></div>
     <form id="pform" class="vs" autocomplete="off">
       <div class="side r"><h3 class="red">${coop ? 'Partner 1' : 'Red alliance'}</h3><input id="r0" type="text" placeholder="Team number" value="${esc(st.red[0])}">${coop ? '' : `<input id="r1" type="text" placeholder="Team number" value="${esc(st.red[1])}">`}</div>
       <div class="side b"><h3 class="blue">${coop ? 'Partner 2' : 'Blue alliance'}</h3>${coop ? `<input id="r1" type="text" placeholder="Team number" value="${esc(st.red[1])}">` : `<input id="b0" type="text" placeholder="Team number" value="${esc(st.blue[0])}"><input id="b1" type="text" placeholder="Team number" value="${esc(st.blue[1])}">`}</div>
-    </form>
-    <div id="pout" class="panel" style="margin-top:18px"></div>`;
+    </form>`;
   const run = () => {
     const val = (id) => $('#' + id)?.value || '';
     st.red = [val('r0'), val('r1')]; st.blue = [val('b0'), val('b1')]; store.set('pred', st);
@@ -938,14 +956,16 @@ function viewPredict(seed) {
     const bad = [...st.red, ...(coop ? [] : st.blue)].filter((v, i) => v.trim() && !(i < 2 ? R[i] : B[i - 2]));
     const red = R.filter(Boolean).map((t) => t.id), blue = B.filter(Boolean).map((t) => t.id);
     const out = $('#pout');
-    if (!red.length || (!coop && !blue.length)) { out.innerHTML = `<div class="empty">Enter team numbers above to see a prediction.${bad.length ? ` Not found: ${bad.map(esc).join(', ')}.` : ''}</div>`; return; }
+    if (!red.length || (!coop && !blue.length)) { out.innerHTML = `<div class="empty">${coop ? 'Enter two teams below to predict their score.' : 'Enter a red and a blue team below to see who is likely to win.'}${bad.length ? ` Not found: ${bad.map(esc).join(', ')}.` : ''}<br><button type="button" class="btn ghost" id="pex" style="margin-top:10px">Show an example</button></div>`;
+      $('#pex').onclick = () => { const top = [...seasonStats().values()].filter((s) => s.prog === st.prog && s.rank).sort((a, b) => a.rank - b.rank).slice(0, 4).map((s) => D.teams.get(s.id).number); [['r0', 0], ['r1', coop ? 1 : 3], ['b0', 1], ['b1', 2]].forEach(([id, i]) => { if ($('#' + id)) $('#' + id).value = top[i] || ''; }); run(); };
+      return; }
     const p = predict(red, blue);
     const line = (ids) => ids.map((t) => { const s = stat(t); return `<div class="small">${teamLink(t, { name: false })} <span class="muted">OPR ${fmt1(s.oprLast ?? s.opr)}${s.mu != null ? ` · TrueSkill ${fmt1(s.mu - 3 * s.sigma)}` : ''}</span></div>`; }).join('');
     out.innerHTML = coop
       ? `<div class="muted small">Predicted shared score</div><div class="big">${fmt0(p.rs)}</div>${line(red)}${bad.length ? `<p class="muted small">Not found: ${bad.map(esc).join(', ')}</p>` : ''}`
-      : `<div class="vs"><div><div class="muted small">Red predicted</div><div class="big red">${fmt0(p.rs)}</div>${line(red)}</div><div style="text-align:right"><div class="muted small">Blue predicted</div><div class="big blue">${fmt0(p.bs)}</div><div style="display:inline-block;text-align:left">${line(blue)}</div></div></div>
-         <div class="probbar"><i style="width:${p.p * 100}%;background:light-dark(#c2264f,#ff7097)"></i><i style="width:${(1 - p.p) * 100}%;background:light-dark(#1d5fd1,#7aa7ff)"></i></div>
-         <div style="display:flex;justify-content:space-between" class="small"><b class="red">Red wins ${pct(p.p)}</b><b class="blue">Blue wins ${pct(1 - p.p)}</b></div>${meetings(red, blue)}${bad.length ? `<p class="muted small">Not found: ${bad.map(esc).join(', ')}</p>` : ''}`;
+      : `<div style="display:flex;justify-content:space-between;align-items:flex-end"><div><div class="muted small">Red wins ${pct(p.p)}</div><div class="big red">${fmt0(p.rs)}</div></div><div style="text-align:right"><div class="muted small">Blue wins ${pct(1 - p.p)}</div><div class="big blue">${fmt0(p.bs)}</div></div></div>
+         <div class="probbar"><i style="width:${p.p * 100}%"></i><i style="width:${(1 - p.p) * 100}%"></i></div>
+         <div style="display:flex;justify-content:space-between;gap:10px"><div>${line(red)}</div><div style="text-align:right">${line(blue)}</div></div>${meetings(red, blue)}${bad.length ? `<p class="muted small">Not found: ${bad.map(esc).join(', ')}</p>` : ''}`;
   };
   $('#pform').addEventListener('input', run); $('#pform').addEventListener('submit', (e) => { e.preventDefault(); run(); });
   view.querySelector('[data-act=pprog]') && view.querySelectorAll('[data-act=pprog]').forEach((b) => b.addEventListener('click', () => { st.prog = b.dataset.v; store.set('pred', st); viewPredict(); }));
@@ -1106,7 +1126,8 @@ function bindSearch(input) {
   input.addEventListener('input', () => {
     const q = input.value.trim().toLowerCase();
     if (!q || !D) { box.hidden = true; return; }
-    const teams = [...D.teams.values()].filter((t) => t.number.toLowerCase().startsWith(q) || (q.length > 2 && (t.name || '').toLowerCase().includes(q))).sort((a, b) => (stat(b.id).games || 0) - (stat(a.id).games || 0)).slice(0, 7);
+    const byNumber = (t) => t.number.toLowerCase().startsWith(q);
+    const teams = [...D.teams.values()].filter((t) => byNumber(t) || (q.length > 2 && `${t.name || ''} ${t.org || ''}`.toLowerCase().includes(q))).sort((a, b) => byNumber(b) - byNumber(a) || (stat(b.id).games || 0) - (stat(a.id).games || 0)).slice(0, 10);
     const evs = q.length > 2 ? [...D.events.values()].filter((e) => `${e.name} ${e.city}`.toLowerCase().includes(q)).slice(0, 5) : [];
     box.innerHTML = teams.map((t) => `<a href="#team-${t.id}">${tagP(t.prog)} <b>${esc(t.number)}</b> <small>${esc(t.name || '')} · ${esc(place(t))}</small></a>`).join('') + evs.map((e) => `<a href="#event-${e.id}">${tagP(e.prog)} <span>${esc(e.name)}</span> <small>${esc(fmtDate(e.start))}</small></a>`).join('') || '<a>No matches</a>';
     box.hidden = false;
@@ -1125,7 +1146,16 @@ const setTheme = (t) => { document.documentElement.dataset.theme = t; $('#theme'
 setTheme(store.get('theme', 'dark'));
 $('#theme').addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(t); store.set('theme', t); });
 
-window.addEventListener('hashchange', route);
+history.scrollRestoration = 'manual';
+history.replaceState({ seen: true }, '');
+const spots = new Map();
+window.addEventListener('hashchange', (e) => {
+  spots.set(new URL(e.oldURL).hash || '#home', window.scrollY);
+  const back = history.state?.seen;
+  route();
+  if (back) window.scrollTo(0, spots.get(location.hash || '#home') || 0);
+  else history.replaceState({ seen: true }, '');
+});
 document.addEventListener('submit', (e) => {
   if (e.target.id !== 'aform') return;
   e.preventDefault();

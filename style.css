@@ -111,6 +111,14 @@ body.home .navin .search{visibility:hidden}
 .acctbox input{display:block;width:100%;margin-top:4px}
 .btn.loss{color:var(--loss)}
 
+.intro{margin:0 0 14px;color:var(--mute);max-width:60ch}
+.help{margin:0 0 14px;font-size:13px}
+.help summary{cursor:pointer;color:var(--acc);font-weight:600}
+.help dl{margin:8px 0 0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px}
+.help dt{font-weight:700}
+.help dd{margin:0;color:var(--mute)}
+@media(max-width:760px){.star{min-width:40px;min-height:40px;margin:-8px -4px}}
+
 /* cards & headings */
 .panel{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:16px}
 .head{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between;margin-bottom:16px}
@@ -249,7 +257,7 @@ details[open] summary::before{content:"▾"}
 }
 @media(max-width:600px){
   table{font-size:13px}
-  .nm{max-width:16ch}
+  .nm{max-width:18ch;white-space:normal}
   .tabs{column-gap:16px}
   th,td{padding:7px 5px}
   .hide-s{display:none}
