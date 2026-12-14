@@ -96,6 +96,15 @@ body.home .navin .search{visibility:hidden}
 
 .site-note{text-align:center;color:var(--faint);font-size:12px;margin:24px 16px}
 
+.qpanel{margin-bottom:14px}
+.qpanel p{margin:0 0 8px}
+.qrow{display:flex;gap:8px;flex-wrap:wrap}
+.qrow input{flex:1 1 140px;min-width:0;text-transform:uppercase}
+.alert{position:fixed;z-index:40;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top,0px));max-width:520px;margin:0 auto;display:grid;gap:8px;padding:16px;border-radius:4px;background:var(--gold);color:#111214;box-shadow:0 12px 32px rgb(0 0 0/.45)}
+.alert[hidden]{display:none}
+.alert b{font-size:22px;line-height:1.2}
+.alert .btn{background:#111214;border-color:#111214;color:#fff;cursor:pointer}
+
 /* cards & headings */
 .panel{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:16px}
 .head{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between;margin-bottom:16px}

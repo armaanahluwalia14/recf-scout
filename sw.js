@@ -36,6 +36,12 @@ async function shell(e) {
   return Promise.race([fresh.then((res) => (res.ok ? res : saved)), slow]).catch(() => saved);
 }
 
+// Tapping a queue alert brings the app forward.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((c) => (c[0] ? c[0].focus() : self.clients.openWindow('./'))));
+});
+
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);

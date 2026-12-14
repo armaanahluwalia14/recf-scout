@@ -19,6 +19,152 @@ const store = {
   set(k, v) { try { localStorage.setItem('scout.' + k, JSON.stringify(v)); return true; } catch { return false; } },
 };
 
+// ------------------------------------------------------------------ queue alerts
+// Watches one team at one event, using RECF's public results API, and says when to go queue:
+// when two or fewer qualification matches are left before the team's next one.
+const RECF_API = 'https://api.recf.org/api/v2';
+const QUEUE_AHEAD = 2, CHECK_EVERY = 30000;
+let qStatus = null, qBusy = false, qPoll = null, qLock = null, qAudio = null;
+const watched = () => store.get('watch', null);
+
+async function recf(path) {
+  const res = await fetch(RECF_API + path, { headers: { Authorization: 'Bearer ' } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+async function divisionMatches(ev, div) {
+  const rows = [];
+  for (let page = 1; page <= 4; page++) {
+    const r = await recf(`/events/${ev}/divisions/${div}/matches?per_page=250&page=${page}`);
+    rows.push(...r.data);
+    if (page >= (r.meta?.last_page || 1)) break;
+  }
+  return rows;
+}
+const onTeam = (m, team) => m.alliances.find((a) => a.teams.some((x) => x.team.id === team));
+
+// Where the team stands in one division's qualification schedule.
+function queuePlace(matches, team) {
+  const quals = matches.filter((m) => m.round === 2).sort((a, b) => a.instance - b.instance || a.matchnum - b.matchnum);
+  let last = -1;
+  quals.forEach((m, i) => { if (m.scored) last = i; });
+  const next = quals.findIndex((m, i) => i > last && onTeam(m, team));
+  return {
+    posted: quals.some((m) => m.alliances.some((a) => a.teams.length)),
+    mine: quals.some((m) => onTeam(m, team)),
+    next: next < 0 ? null : { m: quals[next], ahead: next - last - 1, started: last >= 0 },
+  };
+}
+
+async function checkQueue() {
+  const w = watched();
+  if (!w || qBusy) return;
+  qBusy = true;
+  try {
+    w.divs ??= (await recf(`/events/${w.ev}`)).divisions.map((d) => d.id);
+    let place = { posted: false, mine: false, next: null };
+    for (const div of w.divs) {
+      const p = queuePlace(await divisionMatches(w.ev, div), w.team);
+      place = { posted: place.posted || p.posted, mine: place.mine || p.mine, next: place.next || p.next };
+      if (p.mine) break;
+    }
+    qStatus = { at: new Date(), ...place };
+    const n = place.next;
+    if (n) {
+      // Before the first result there is nothing to count from, so also wait for the clock.
+      const soon = n.m.scheduled && Date.parse(n.m.scheduled + 'Z') - Date.now() < 30 * 60000;
+      if (n.ahead <= QUEUE_AHEAD && (n.started || soon) && !(w.sent || []).includes(n.m.id)) {
+        w.sent = [...(w.sent || []), n.m.id];
+        queueAlert(`Go queue: ${n.m.name}`, queueDetail(n, w.team));
+      }
+    }
+    if (watched()?.ev === w.ev && watched()?.team === w.team) store.set('watch', w);
+  } catch {
+    qStatus = { ...(qStatus || {}), failed: true };
+  }
+  qBusy = false;
+  drawQueue();
+}
+function queueDetail(n, team) {
+  const side = onTeam(n.m, team);
+  const partners = side.teams.filter((x) => x.team.id !== team).map((x) => x.team.name).join(', ');
+  const wait = n.ahead === 0 ? 'You are up next' : `${count(n.ahead, 'match', 'matches')} before yours`;
+  return [wait, side.color === 'red' ? 'Red' : 'Blue', partners && `with ${partners}`, n.m.field].filter(Boolean).join(' · ');
+}
+
+function beep() {
+  if (!qAudio) return;
+  qAudio.resume();
+  for (let i = 0; i < 3; i++) {
+    const o = qAudio.createOscillator(), g = qAudio.createGain(), at = qAudio.currentTime + i * 0.35;
+    o.frequency.value = 880; o.connect(g); g.connect(qAudio.destination);
+    g.gain.setValueAtTime(0.4, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.25);
+    o.start(at); o.stop(at + 0.25);
+  }
+}
+async function queueAlert(title, body) {
+  const box = $('#alert');
+  box.innerHTML = `<b>${esc(title)}</b><span>${esc(body)}</span><button type="button" class="btn">Got it</button>`;
+  box.hidden = false;
+  box.querySelector('button').onclick = () => (box.hidden = true);
+  beep();
+  navigator.vibrate?.([300, 150, 300, 150, 300]);
+  if (window.Notification?.permission !== 'granted') return;
+  const options = { body, icon: 'icon-180.png', tag: 'queue', renotify: true };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.showNotification(title, options); else new Notification(title, options);
+  } catch { /* the banner and sound already fired */ }
+}
+
+async function keepAwake() {
+  try { if (watched() && document.visibilityState === 'visible') qLock = await navigator.wakeLock?.request('screen'); } catch { /* low battery or unsupported */ }
+}
+function runQueue() {
+  clearInterval(qPoll);
+  if (!watched()) { qLock?.release().catch(() => {}); return; }
+  qPoll = setInterval(checkQueue, CHECK_EVERY);
+  keepAwake();
+  checkQueue();
+}
+// Sound and pop-ups can only be unlocked from a tap.
+function unlockAlerts() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (Audio) { qAudio ??= new Audio(); qAudio.resume(); }
+  if (window.Notification?.permission === 'default') Notification.requestPermission().then(drawQueue);
+}
+document.addEventListener('pointerdown', () => { if (watched()) { const Audio = window.AudioContext || window.webkitAudioContext; if (Audio) qAudio ??= new Audio(); qAudio?.resume(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && watched()) { keepAwake(); checkQueue(); } });
+window.addEventListener('online', checkQueue);
+
+function queuePanel(ev) {
+  const e = D.events.get(ev), w = watched();
+  if (!e) return '';
+  if (w?.ev !== ev) {
+    const mine = (D.regsE.get(ev) || []).map((t) => D.teams.get(t)).find((t) => t && starred(t));
+    return `<h3>Queue alert</h3><p class="muted small">Get told to go queue when your match is ${QUEUE_AHEAD} quals away.</p>
+      <div class="qrow"><input type="text" id="qteam" placeholder="Team number" aria-label="Team number" autocapitalize="characters" value="${esc(mine?.number || '')}"><button type="button" class="btn" data-act="qon" data-ev="${ev}">Turn on</button></div>
+      <p class="loss small" id="qerr"></p>`;
+  }
+  const t = D.teams.get(w.team), s = qStatus;
+  const line = !s ? 'Checking the schedule…'
+    : s.next ? `Next: ${s.next.m.name} · ${queueDetail(s.next, w.team)}`
+    : s.mine ? 'No qualification matches left.'
+    : s.posted ? 'This team is not in the schedule.'
+    : s.failed ? 'Could not reach RECF.' : 'Waiting for the match schedule to be posted.';
+  const push = !window.Notification ? 'On iPhone, add the app to your Home Screen for pop-up notifications.'
+    : Notification.permission === 'denied' ? 'Pop-ups are blocked in your settings, so you get sound and a banner only.' : '';
+  return `<h3>Queue alert on for ${esc(t?.number || '')}</h3><p><b>${esc(line)}</b></p>
+    <p class="muted small">${s?.at ? `Checked ${esc(s.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}.` : ''} ${s?.failed ? 'No connection just now, trying again.' : ''}
+      Keep the app open with the screen on. A locked phone will not alert you. ${push}</p>
+    <div class="qrow"><button type="button" class="btn ghost" data-act="qtest">Test alert</button><button type="button" class="btn ghost" data-act="qoff">Turn off</button></div>`;
+}
+function drawQueue() {
+  const box = $('#qpanel');
+  if (box) box.innerHTML = queuePanel(+box.dataset.ev);
+}
+const queueBox = (ev) => `<div class="panel qpanel" id="qpanel" data-ev="${ev}">${queuePanel(ev)}</div>`;
+
 // ------------------------------------------------------------------ data model
 let D; // indexes built in load()
 const S = {}; // memoised stats
@@ -335,6 +481,7 @@ function viewHome() {
     <section class="hero"><h1>Home</h1>
       <div class="search"><input id="hsearch" type="search" placeholder="Search teams or events" autocomplete="off" aria-label="Search teams and events"><div class="sres" hidden></div></div></section>
     <p class="phoneonly"><a class="btn ghost" href="#compare">Compare teams</a> <a class="btn ghost" href="#notes">My notes</a></p>
+    ${D.events.has(watched()?.ev) ? queueBox(watched().ev) : ''}
     <div class="grid2 even">
       <div class="panel"><h3>Pinned teams</h3>${teams.map(teamRow).join('') || '<p class="muted small">Search for a team, open it and tap ★ to pin it here.</p>'}</div>
       <div class="panel"><h3>Pinned events</h3>${events.map(eventRow).join('') || '<p class="muted small">Open an event and tap ★ to pin it here. <a href="#events">Browse events</a></p>'}</div>
@@ -393,6 +540,7 @@ function viewEvent(id, tab) {
   view.innerHTML = `
     <div class="head"><div><div class="sub" style="margin:0 0 8px">${tagP(e.prog)} <span>${esc(fmtDate(e.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}</span> <span>${esc(place(e))}</span> ${e.qual ? `<span class="pill">${esc(e.qual)}</span>` : ''} ${e.status ? `<span class="pill">${esc(e.status)}</span>` : ''}</div><h1>${esc(e.name)} ${pinBtn(e)}</h1><div class="sub">${esc(e.sku)} · ${regs.length} teams${upcoming ? ` · ${regs.filter((t) => stat(t).games || stat(t).opr != null).length} have played this season` : ''}</div></div></div>
     ${champs.map((c) => `<div class="champ">Champions${champs.length > 1 ? ' · division ' + c.div : ''} ${c.teams.length ? c.teams.map((t) => teamLink(t, { name: false })).join(' ') : '<span>not decided</span>'}<small>${esc(c.detail)}</small></div>`).join('')}
+    ${watched()?.ev === id || e.kind === 'league' || e.start >= new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10) ? queueBox(id) : ''}
     <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-act="evt" data-ev="${id}" data-v="${k}" aria-selected="${tab === k}">${esc(l)}</button>`).join('')}</div>
     ${['teams', 'rankings', 'skills', 'preview'].includes(tab) ? `<div class="chips">${grade.html}</div>` : ''}
     <div id="evbody"></div>`;
@@ -823,10 +971,10 @@ function viewNotes() {
       { h: 'Tags', hide: 1, r: (x) => (x.n.tags || []).map((g) => `<span class="pill">${esc(g)}</span>`).join(' ') },
       { h: 'Notes', r: (x) => `<span class="small">${esc((x.n.text || '').slice(0, 120))}</span>` },
     ], all) : '<div class="empty">No notes yet. Open any team and pin it or add notes.</div>'}</div>
-    <div class="panel"><h3>Back up or share</h3><p class="muted small" style="margin:0 0 10px">Copy your notes to move them to another device, or paste notes a teammate sent you. Pasted notes merge with yours.</p>
-      <button class="btn ghost" data-act="ncopy">Copy all notes</button>
-      <textarea id="nimport" placeholder="Paste notes here" style="margin-top:12px;min-height:80px"></textarea>
-      <button class="btn" data-act="nimport" style="margin-top:8px">Import pasted notes</button> <span id="imsg" class="saved"></span></div></div>`;
+    <div class="panel"><h3>Move to another device</h3><p class="muted small" style="margin:0 0 10px">Copy your pins and notes here, send the text to your other device, then paste it in this box there. It merges with what is already saved.</p>
+      <button class="btn ghost" data-act="ncopy">Copy pins and notes</button>
+      <textarea id="nimport" placeholder="Paste here" style="margin-top:12px;min-height:80px"></textarea>
+      <button class="btn" data-act="nimport" style="margin-top:8px">Add to this device</button> <span id="imsg" class="saved"></span></div></div>`;
 }
 
 function notFound(what) { view.innerHTML = `<div class="empty">That ${esc(what)} isn't in this season's data. <a href="#events">Back to events</a></div>`; }
@@ -868,6 +1016,14 @@ document.addEventListener('click', (e) => {
   if (act === 'skpage') { UI.skPage = +b.dataset.v; saveUI(); return rerender(); }
   if (act === 'grade') { evShown = 40; UI.grade = b.dataset.v; UI.rkPage = 0; UI.skPage = 0; UI.skRegion = ''; saveUI(); return rerender(); }
   if (act === 'rkpage') { UI.rkPage = +b.dataset.v; saveUI(); return rerender(); }
+  if (act === 'qon') {
+    const ev = +b.dataset.ev, e = D.events.get(ev), num = $('#qteam').value.trim().toUpperCase();
+    const t = D.teamKey.get(`${e.prog}|${num}`);
+    if (!t) { $('#qerr').textContent = num ? `No ${PROG[e.prog]} team ${num}.` : 'Type your team number.'; return; }
+    qStatus = null; store.set('watch', { ev, team: t.id, sent: [] }); unlockAlerts(); runQueue(); return drawQueue();
+  }
+  if (act === 'qoff') { store.set('watch', null); qStatus = null; $('#alert').hidden = true; runQueue(); return drawQueue(); }
+  if (act === 'qtest') { unlockAlerts(); return queueAlert('Go queue: test', 'This is what the alert looks and sounds like.'); }
   if (act === 'pin') { const pins = pinned(), sku = b.dataset.sku, on = !pins.includes(sku); store.set('pins', on ? [...pins, sku] : pins.filter((x) => x !== sku)); b.setAttribute('aria-pressed', on); if (isHome()) rerender(); return; }
   if (act === 'star' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; n.star = !n.star; saveNote(team, n); b.setAttribute('aria-pressed', n.star); if (isHome()) rerender(); return; }
   if (act === 'rate' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; n.r = n.r || {}; n.r[b.dataset.k] = n.r[b.dataset.k] === +b.dataset.v ? undefined : +b.dataset.v; n.text = $('#ntext')?.value ?? n.text; saveNote(team, n); b.parentElement.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', n.r[b.dataset.k] === +x.dataset.v)); $('#nmsg').textContent = 'Saved'; return; }
@@ -890,9 +1046,9 @@ document.addEventListener('click', (e) => {
     return copyText(`${D.events.get(ev).name} picklist\n${items.join('\n')}`, $('#plmsg'));
   }
   if (act === 'crm') { store.set('cmp', store.get('cmp', []).filter((k) => k !== b.dataset.k)); return viewCompare(); }
-  if (act === 'ncopy') return copyText(JSON.stringify({ recfScoutNotes: 1, notes: notes() }), $('#imsg'));
+  if (act === 'ncopy') return copyText(JSON.stringify({ recfScoutNotes: 1, notes: notes(), pins: pinned() }), $('#imsg'));
   if (act === 'nimport') {
-    try { const v = JSON.parse($('#nimport').value); const inc = v.notes || v; const all = notes(); let c = 0; for (const [k, n] of Object.entries(inc)) if (n && typeof n === 'object' && /^[A-Z]{3}\|[A-Z0-9]+$/i.test(k)) { all[k] = { ...(all[k] || {}), ...n, text: [all[k]?.text, n.text].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join('\n') }; c++; } store.set('notes', all); $('#imsg').textContent = `Imported ${c} teams.`; setTimeout(rerender, 600); }
+    try { const v = JSON.parse($('#nimport').value); const inc = v.notes || v; if (Array.isArray(v.pins)) store.set('pins', [...new Set([...pinned(), ...v.pins.filter((x) => typeof x === 'string')])]); const all = notes(); let c = 0; for (const [k, n] of Object.entries(inc)) if (n && typeof n === 'object' && /^[A-Z]{3}\|[A-Z0-9]+$/i.test(k)) { all[k] = { ...(all[k] || {}), ...n, text: [all[k]?.text, n.text].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join('\n') }; c++; } store.set('notes', all); $('#imsg').textContent = `Imported ${c} teams.`; setTimeout(rerender, 600); }
     catch { $('#imsg').textContent = 'That doesn\'t look like copied notes.'; }
   }
 });
@@ -957,5 +1113,5 @@ if (navigator.serviceWorker) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-load().then(() => { seasonStats(); route(); }).catch((err) => { view.innerHTML = `<div class="empty">Couldn't load season data: ${esc(err.message)}<br><button class="btn" type="button" onclick="location.reload()">Try again</button></div>`; });
+load().then(() => { seasonStats(); route(); runQueue(); }).catch((err) => { view.innerHTML = `<div class="empty">Couldn't load season data: ${esc(err.message)}<br><button class="btn" type="button" onclick="location.reload()">Try again</button></div>`; });
 }
