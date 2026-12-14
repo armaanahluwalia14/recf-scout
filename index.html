@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RECF Scout</title>
+<meta name="claude:search" content="A scouting app for RECF robotics competitions (Achieve, Engage, Aerial Drone). Look up any team's record, ratings, OPR, skills and titles, read match schedules with predicted scores, see skills rankings, compare teams, and keep your own scouting notes and alliance picklist. Looks like a plain dark match sheet with red and blue alliance columns, a skills leaderboard table and a text tab bar on phones.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M0 0H18L0 18Z' fill='%23e5484d'/%3E%3Cpath d='M20 2V20H2Z' fill='%233b82f6'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#111214">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Scout">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="navin">
+    <a class="brand" href="#home">
+      <!-- the two alliances, split corner to corner -->
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path class="lr" d="M0 0H18L0 18Z"/><path class="lb" d="M20 2V20H2Z"/></svg>
+      RECF Scout
+    </a>
+    <nav class="links" aria-label="Sections">
+      <a href="#home" data-nav="home">Home</a>
+      <a href="#events" data-nav="events">Events</a>
+      <a href="#rankings" data-nav="rankings">Rankings</a>
+      <a href="#skills" data-nav="skills">Skills</a>
+      <a href="#predict" data-nav="predict">Predict</a>
+      <a href="#compare" data-nav="compare">Compare</a>
+      <a href="#notes" data-nav="notes">Notes</a>
+    </nav>
+    <div class="search">
+      <input id="gsearch" type="search" placeholder="Search" autocomplete="off" aria-label="Search teams and events">
+      <div class="sres" hidden></div>
+    </div>
+    <button class="theme" id="theme" type="button">Light</button>
+  </div>
+</header>
+<div id="net" class="net" role="status" hidden></div>
+<main id="view" class="band">
+  <div class="loading" id="loading">
+    <h1>RECF Scout</h1>
+    <p id="progress">Loading season data…</p>
+  </div>
+</main>
+<p class="site-note">Unofficial scouting app. Not affiliated with RECF.</p>
+<script src="app.js"></script>
+</body>
+</html>

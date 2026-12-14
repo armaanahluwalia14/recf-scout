@@ -1,0 +1,961 @@
+/* RECF Scout: scouting app over RECF results. All stats are computed in the browser from data.json. */
+{
+'use strict';
+
+// ------------------------------------------------------------------ utilities
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt1 = (x) => (x == null || !isFinite(x) ? '–' : (Math.round(x * 10) / 10).toFixed(1));
+const fmt0 = (x) => (x == null || !isFinite(x) ? '–' : String(Math.round(x)));
+const pct = (x) => (x == null || !isFinite(x) ? '–' : Math.round(x * 100) + '%');
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const TODAY = localToday();
+const parseDay = (s) => new Date(s + 'T12:00:00');
+const fmtDate = (s, o = { month: 'short', day: 'numeric' }) => (s ? parseDay(s).toLocaleDateString(undefined, o) : 'Date TBA');
+const PROG = { ACH: 'Achieve', ENG: 'Engage', ADC: 'Aerial Drone', PRO: 'ADC Pro', INS: 'Inspire' };
+const ROUND = { 1: 'P', 2: 'Q', 3: 'QF', 4: 'SF', 5: 'F', 6: 'R16', 15: 'Top', 16: 'RR' };
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('scout.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('scout.' + k, JSON.stringify(v)); return true; } catch { return false; } },
+};
+
+// ------------------------------------------------------------------ data model
+let D; // indexes built in load()
+const S = {}; // memoised stats
+
+async function load() {
+  const res = await fetch('data.json');
+  if (!res.ok) throw new Error(`data.json: HTTP ${res.status}`);
+  const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+  let text;
+  if (reader) {
+    const chunks = []; let got = 0; const dec = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(dec.decode(value, { stream: true })); got += value.length;
+      $('#progress') && ($('#progress').textContent = `Loading season data… ${(got / 1e6).toFixed(1)} MB`);
+    }
+    chunks.push(dec.decode()); text = chunks.join('');
+  } else text = await res.text();
+  const raw = JSON.parse(text);
+
+  // Places are typed by hand at registration, so tidy the spelling before showing or filtering.
+  const US = { AL: 'Alabama', AS: 'American Samoa', AZ: 'Arizona', CA: 'California', CT: 'Connecticut', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', MA: 'Massachusetts', MS: 'Mississippi', NH: 'New Hampshire', NM: 'New Mexico', NY: 'New York', TX: 'Texas', WV: 'West Virginia' };
+  const CN = { 'Guang Dong 广东省': 'Guangdong', 'Zhe Jiang 浙江省': 'Zhejiang', '浙江 ZheJiang': 'Zhejiang', '湖北省': 'Hubei', 'Ninh Binh': 'Ninh Bình' };
+  const tidyRegion = (r) => { const x = (r || '').replace(/`/g, '').trim(); return x === 'N/A' ? '' : US[x] || CN[x] || x.replace(/ (Sheng|Shi)$/, ''); };
+  const tidyCity = (c) => { const x = (c || '').trim(); return x === x.toUpperCase() || x === x.toLowerCase() ? x.toLowerCase().replace(/(^|[\s\-(])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()) : x; };
+  const events = new Map(), teams = new Map(), teamKey = new Map();
+  for (const [id, sku, name, start, prog, city, region, qual, status, has, kind] of raw.events)
+    events.set(id, { id, sku, name, start: start || '', prog, city: tidyCity(city), region: tidyRegion(region), qual, status, kind, has: !!has, divs: new Set() });
+  for (const [id, number, name, org, city, region, prog, grade] of raw.teams) {
+    const t = { id, number, name, org, city: tidyCity(city), region: tidyRegion(region), prog, grade, key: `${prog}|${number}` };
+    teams.set(id, t); teamKey.set(t.key, t);
+  }
+  const matches = raw.matches.map(([ev, div, round, inst, num, scored, rs, bs, red, blue, time, field], i) => ({ i, ev, div, round, inst, num, scored: !!scored, rs, bs, red, blue, time, field }));
+  for (const m of matches) if (m.scored && events.has(m.ev)) events.get(m.ev).played = true;
+  for (const m of matches) if (!m.scored && m.red.length && (m.time || '').slice(0, 10) >= TODAY && events.has(m.ev)) events.get(m.ev).ahead = true;
+  const byEvent = new Map(), byTeam = new Map(), regsE = new Map(), regsT = new Map(), rankE = new Map(), skillE = new Map(), skillT = new Map();
+  const push = (m, k, v) => { let a = m.get(k); if (!a) m.set(k, (a = [])); a.push(v); };
+  for (const m of matches) {
+    push(byEvent, m.ev, m); events.get(m.ev)?.divs.add(m.div);
+    for (const t of m.red.concat(m.blue)) push(byTeam, t, m);
+  }
+  for (const [e, t] of raw.regs) { push(regsE, e, t); push(regsT, t, e); }
+  for (const [ev, div, team, rank, w, l, t, wp, ap, sp, avg] of raw.rankings) push(rankE, ev, { ev, div, team, rank, w, l, t, wp, ap, sp, avg });
+  for (const [ev, team, dr, pr] of raw.skills) { const s = { ev, team, dr, pr, tot: dr + pr }; push(skillE, ev, s); push(skillT, team, s); }
+  // Teams seen in matches or rankings count as attending even if not in registrations.
+  for (const [ev, list] of byEvent) for (const m of list) for (const t of m.red.concat(m.blue)) if (!(regsT.get(t) || []).includes(ev)) { push(regsT, t, ev); push(regsE, ev, t); }
+
+  const order = (m) => [events.get(m.ev)?.start || '', m.round === 1 ? 0 : m.round === 2 ? 1 : 2 + (m.round === 6 ? 0 : m.round === 3 ? 1 : m.round === 4 ? 2 : 3), m.inst, m.num];
+  const cmp = (a, b) => { const x = order(a), y = order(b); for (let i = 0; i < 4; i++) { if (x[i] < y[i]) return -1; if (x[i] > y[i]) return 1; } return 0; };
+  for (const list of byEvent.values()) list.sort(cmp);
+  for (const list of byTeam.values()) list.sort(cmp);
+  D = { raw, events, teams, teamKey, matches, byEvent, byTeam, regsE, regsT, rankE, skillE, skillT, cmp, generated: raw.generated_at };
+}
+
+const isCoop = (m) => m.blue.length === 0 && m.bs == null;
+const eventCoop = (evId) => { const ms = (D.byEvent.get(evId) || []).filter((m) => m.scored); return ms.length > 0 && ms.filter(isCoop).length >= ms.length * 0.8; };
+const progCoop = (p) => p === 'ENG' || p === 'ADC' || p === 'PRO';
+
+// Least-squares ratings for one event's qualification matches. Returns Map team -> {opr, dpr, ccwm, n}.
+function eventOPR(evId) {
+  S.opr ??= new Map();
+  if (S.opr.has(evId)) return S.opr.get(evId);
+  const ms = (D.byEvent.get(evId) || []).filter((m) => m.scored && m.round === 2);
+  const idx = new Map(); const rows = [];
+  const add = (teams, score, opp) => { if (!teams.length || score == null) return; for (const t of teams) if (!idx.has(t)) idx.set(t, idx.size); rows.push({ t: teams.map((x) => idx.get(x)), score, opp }); };
+  for (const m of ms) { if (isCoop(m)) add(m.red, m.rs, null); else { add(m.red, m.rs, m.bs); add(m.blue, m.bs, m.rs); } }
+  const n = idx.size, out = new Map();
+  if (n === 0 || rows.length < n) { S.opr.set(evId, out); return out; }
+  const solve = (key) => {
+    const A = Array.from({ length: n }, () => new Float64Array(n)), b = new Float64Array(n);
+    for (const r of rows) { const v = key === 'score' ? r.score : r.opp; if (v == null) continue; for (const i of r.t) { b[i] += v; for (const j of r.t) A[i][j] += 1; } }
+    for (let i = 0; i < n; i++) A[i][i] += 0.01; // ridge keeps sparse schedules solvable
+    for (let c = 0; c < n; c++) { // Gaussian elimination with partial pivoting
+      let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+      const piv = A[c][c] || 1e-9;
+      for (let r = c + 1; r < n; r++) { const f = A[r][c] / piv; if (!f) continue; for (let k = c; k < n; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; }
+    }
+    const x = new Float64Array(n);
+    for (let r = n - 1; r >= 0; r--) { let s = b[r]; for (let k = r + 1; k < n; k++) s -= A[r][k] * x[k]; x[r] = s / (A[r][r] || 1e-9); }
+    return x;
+  };
+  const opr = solve('score'); const hasOpp = rows.some((r) => r.opp != null); const dpr = hasOpp ? solve('opp') : null;
+  const cnt = new Map(); for (const r of rows) for (const i of r.t) cnt.set(i, (cnt.get(i) || 0) + 1);
+  for (const [t, i] of idx) out.set(t, { opr: opr[i], dpr: dpr ? dpr[i] : null, ccwm: dpr ? opr[i] - dpr[i] : null, n: cnt.get(i) || 0 });
+  S.opr.set(evId, out); return out;
+}
+
+// Tournament champions per division, from finals (same rules as the API).
+function champions(evId) {
+  S.champ ??= new Map();
+  if (S.champ.has(evId)) return S.champ.get(evId);
+  const out = [];
+  const byDiv = new Map();
+  for (const m of D.byEvent.get(evId) || []) if (m.scored && (m.round === 5 || m.round === 15)) { if (!byDiv.has(m.div)) byDiv.set(m.div, []); byDiv.get(m.div).push(m); }
+  const key = (a) => a.slice().sort((x, y) => x - y).join(',');
+  for (const [div, fin] of byDiv) {
+    if (fin.every(isCoop)) {
+      const best = Math.max(...fin.map((m) => m.rs));
+      const top = [...new Map(fin.filter((m) => m.rs === best).map((m) => [key(m.red), m])).values()];
+      if (top.length === 1 && top[0].red.length) out.push({ div, teams: top[0].red, detail: `${best} pts in finals`, coop: true });
+      else out.push({ div, teams: [], detail: top.length > 1 ? `tied on ${best}` : 'results incomplete', coop: true });
+      continue;
+    }
+    const last = Math.max(...fin.map((m) => m.inst));
+    const wins = new Map();
+    for (const m of fin.filter((x) => x.inst === last && !isCoop(x))) {
+      for (const a of [m.red, m.blue]) if (!wins.has(key(a))) wins.set(key(a), { teams: a, w: 0 });
+      if (m.rs !== m.bs) wins.get(key(m.rs > m.bs ? m.red : m.blue)).w++;
+    }
+    const r = [...wins.values()].sort((a, b) => b.w - a.w);
+    if (r[0] && r[0].w > 0 && r[0].w > (r[1]?.w ?? 0)) out.push({ div, teams: r[0].teams, detail: `won final ${r[0].w}-${r[1]?.w ?? 0}` });
+    else out.push({ div, teams: [], detail: 'final undecided' });
+  }
+  S.champ.set(evId, out); return out;
+}
+
+// TrueSkill (Herbrich, Minka, Graepel 2006) for two-alliance matches. A rating is a skill
+// estimate mu with variance v; the number shown is mu - 3 sigma, so teams with few matches rank low.
+const TS = { mu: 25, sigma: 25 / 3, beta: 25 / 6, tau: 25 / 300, drawZ: 0.025069 }; // drawZ: about 2% of matches tie
+const pdf = (x) => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI);
+function cdf(x) {
+  const z = Math.abs(x) / Math.SQRT2, t = 1 / (1 + 0.5 * z);
+  const r = t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+  return x >= 0 ? 1 - r / 2 : r / 2;
+}
+// Skill gap between the alliances in units of the total uncertainty; cdf of it is red's win chance.
+function matchup(red, blue, rating) {
+  const all = red.concat(blue).map(rating);
+  const c = Math.sqrt(all.reduce((a, r) => a + r.v + TS.beta ** 2, 0));
+  const sum = (ids) => ids.reduce((a, t) => a + rating(t).mu, 0);
+  return { c, gap: (sum(red) - sum(blue)) / c };
+}
+function trueskillUpdate(m, ratings) {
+  const before = (t) => ratings.get(t) ?? { mu: TS.mu, v: TS.sigma ** 2 };
+  const prior = new Map(m.red.concat(m.blue).map((t) => [t, { mu: before(t).mu, v: before(t).v + TS.tau ** 2 }]));
+  const { c, gap } = matchup(m.red, m.blue, (t) => prior.get(t));
+  const eps = TS.drawZ * Math.sqrt(prior.size) * TS.beta / c;
+  let v, w;
+  if (m.rs === m.bs) {
+    const a = -eps - gap, b = eps - gap, z = Math.max(1e-12, cdf(b) - cdf(a));
+    v = (pdf(a) - pdf(b)) / z; w = v * v + (b * pdf(b) - a * pdf(a)) / z;
+  } else {
+    const x = (m.rs > m.bs ? gap : -gap) - eps;
+    v = pdf(x) / Math.max(1e-12, cdf(x)); w = v * (v + x);
+    if (m.rs < m.bs) v = -v;
+  }
+  for (const [t, r] of prior) {
+    const side = m.red.includes(t) ? 1 : -1;
+    ratings.set(t, { mu: r.mu + side * (r.v / c) * v, v: r.v * Math.max(1e-4, 1 - (r.v / (c * c)) * w) });
+  }
+}
+
+// Season stats for every team (computed once).
+function seasonStats() {
+  if (S.season) return S.season;
+  const st = new Map();
+  const get = (id) => { let s = st.get(id); if (!s) st.set(id, (s = { id, w: 0, l: 0, t: 0, scores: [], oprSum: 0, oprN: 0, oprBest: null, oprLast: null, ccwmSum: 0, ccwmN: 0, skills: 0, skillsEv: null, titles: [], events: new Set(), mu: null, sigma: null, tsN: 0 })); return s; };
+  for (const [evId] of D.events) {
+    const o = eventOPR(evId);
+    for (const [t, r] of o) { const s = get(t); s.oprSum += r.opr * r.n; s.oprN += r.n; s.oprBest = Math.max(s.oprBest ?? -Infinity, r.opr); if (r.ccwm != null) { s.ccwmSum += r.ccwm * r.n; s.ccwmN += r.n; } }
+    for (const c of champions(evId)) for (const t of c.teams) get(t).titles.push(evId);
+  }
+  // Latest OPR: most recent event in date order.
+  const evOrder = [...D.events.values()].filter((e) => e.has).sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : a.id - b.id));
+  for (const e of evOrder) for (const [t, r] of eventOPR(e.id)) if (r.n >= 3) get(t).oprLast = r.opr;
+  // TrueSkill for head-to-head play, processed in date order.
+  const ratings = new Map(); const rating = (t) => ratings.get(t) ?? { mu: TS.mu, v: TS.sigma ** 2 };
+  const all = D.matches.filter((m) => m.scored && m.round !== 1).sort(D.cmp);
+  for (const m of all) {
+    const ts = m.red.concat(m.blue);
+    for (const t of ts) { const s = get(t); s.events.add(m.ev); }
+    if (isCoop(m)) { for (const t of m.red) get(t).scores.push(m.rs); continue; }
+    for (const t of m.red) get(t).scores.push(m.rs);
+    for (const t of m.blue) get(t).scores.push(m.bs);
+    const res = m.rs > m.bs ? 1 : m.rs < m.bs ? 0 : 0.5;
+    for (const t of m.red) { const s = get(t); res === 1 ? s.w++ : res === 0 ? s.l++ : s.t++; }
+    for (const t of m.blue) { const s = get(t); res === 0 ? s.w++ : res === 1 ? s.l++ : s.t++; }
+    if (!m.red.length || !m.blue.length) continue;
+    if (ts.every((t) => get(t).tsN >= 3)) m.pre = cdf(matchup(m.red, m.blue, rating).gap); // red win chance, taken before this result counted
+    trueskillUpdate(m, ratings);
+    for (const t of ts) get(t).tsN++;
+  }
+  for (const [t, r] of ratings) { const s = get(t); s.mu = r.mu; s.sigma = Math.sqrt(r.v); }
+  for (const [t, list] of D.skillT) for (const s of list) { const x = get(t); if (s.tot > x.skills) { x.skills = s.tot; x.skillsEv = s.ev; } }
+  for (const s of st.values()) {
+    s.opr = s.oprN ? s.oprSum / s.oprN : null;
+    s.ccwm = s.ccwmN ? s.ccwmSum / s.ccwmN : null;
+    s.games = s.w + s.l + s.t;
+    s.winPct = s.games ? (s.w + s.t / 2) / s.games : null;
+    s.avg = s.scores.length ? s.scores.reduce((a, b) => a + b, 0) / s.scores.length : null;
+    s.high = s.scores.length ? Math.max(...s.scores) : null;
+    const t = D.teams.get(s.id);
+    s.prog = t?.prog;
+    s.rating = progCoop(s.prog) ? s.opr : s.tsN >= 4 ? s.mu - 3 * s.sigma : null;
+  }
+  // Rank within program by rating.
+  const byProg = new Map();
+  for (const s of st.values()) if (s.rating != null) { if (!byProg.has(s.prog)) byProg.set(s.prog, []); byProg.get(s.prog).push(s); }
+  for (const list of byProg.values()) { list.sort((a, b) => b.rating - a.rating); list.forEach((s, i) => { s.rank = i + 1; s.of = list.length; }); }
+  S.season = st; return st;
+}
+const stat = (id) => seasonStats().get(id) || { id, w: 0, l: 0, t: 0, games: 0, titles: [], events: new Set(), scores: [] };
+const ratingLabel = (prog) => (progCoop(prog) ? 'OPR' : 'TrueSkill');
+
+// Prediction for an alliance set. Head-to-head: TrueSkill win chance, OPR score estimate. Coop: OPR score.
+function predict(red, blue) {
+  const o = (t) => { const s = stat(t); return s.oprLast ?? s.opr ?? (s.avg != null ? s.avg / 2 : 0); };
+  const rs = red.reduce((a, t) => a + o(t), 0), bs = blue.reduce((a, t) => a + o(t), 0);
+  if (!blue.length) return { rs };
+  const rating = (t) => { const s = stat(t); return s.mu == null ? { mu: TS.mu, v: TS.sigma ** 2 } : { mu: s.mu, v: s.sigma ** 2 }; };
+  return { rs, bs, p: cdf(matchup(red, blue, rating).gap) };
+}
+
+// ------------------------------------------------------------------ notes & picklists (this browser only)
+const NOTE_TAGS = ['Strong auton', 'Fast driver', 'Reliable', 'Defensive', 'Good partner', 'Inconsistent', 'Breakdowns', 'Great skills'];
+const RATE_KEYS = [['auto', 'Autonomous'], ['drive', 'Driving'], ['rel', 'Reliability'], ['strat', 'Strategy']];
+const notes = () => store.get('notes', {});
+const noteOf = (t) => notes()[t.key] || null;
+const saveNote = (t, n) => { const all = notes(); n.updated = new Date().toISOString(); n.number = t.number; n.prog = t.prog; all[t.key] = n; return store.set('notes', all); };
+const starred = (t) => !!noteOf(t)?.star;
+
+// ------------------------------------------------------------------ small render helpers
+const tagP = (p) => `<span class="tag ${esc(p)}">${esc(p)}</span>`;
+const teamLink = (id, opts = {}) => { const t = D.teams.get(id); if (!t) return '?'; return `<a class="tm" href="#team-${t.id}">${esc(t.number)}</a>${opts.name !== false && t.name ? `<span class="nm">${esc(t.name)}</span>` : ''}`; };
+const teamChip = (id, me) => { const t = D.teams.get(id); return t ? `<a class="tm ${me && me.includes(id) ? 'me' : ''}" href="#team-${id}">${esc(t.number)}</a>` : ''; };
+const eventLink = (id) => { const e = D.events.get(id); return e ? `<a class="tm" href="#event-${id}" style="font-weight:600;white-space:normal">${esc(e.name)}</a>` : ''; };
+const count = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+const place = (o) => [o.city, o.region].filter(Boolean).join(', ');
+const fig = (v, l) => `<div class="f"><b>${v}</b><span>${esc(l)}</span></div>`;
+const starBtn = (t) => `<button class="star" data-act="star" data-team="${t.id}" aria-pressed="${starred(t)}" title="Pin to Home" aria-label="Pin ${esc(t.number)}">★</button>`;
+const pinned = () => store.get('pins', []);
+const pinBtn = (e) => `<button class="star" data-act="pin" data-sku="${esc(e.sku)}" aria-pressed="${pinned().includes(e.sku)}" title="Pin to Home" aria-label="Pin ${esc(e.name)}">★</button>`;
+
+function sortTable(rows, cols, key, dir = -1) {
+  const c = cols.find((x) => x.k === key) || cols[0];
+  return rows.slice().sort((a, b) => { const x = c.v(a), y = c.v(b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return (x < y ? -1 : x > y ? 1 : 0) * (c.asc ? 1 : dir); });
+}
+function table(cols, rows, sortKey, id) {
+  return `<div class="scroll"><table data-tbl="${id || ''}"><thead><tr>${cols.map((c) => `<th class="${c.n ? 'n' : ''} ${c.hide ? 'hide-s' : ''} ${sortKey && sortKey === c.k ? 'on' : ''}" ${c.v && id ? `data-sort="${c.k}"` : ''}>${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td class="${c.n ? 'n' : ''} ${c.hide ? 'hide-s' : ''}">${c.r(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+// ------------------------------------------------------------------ views
+const view = $('#view');
+const UI = store.get('ui', { prog: 'ACH', evTab: 'upcoming', evProg: '', evRegion: '' });
+const saveUI = () => store.set('ui', UI);
+let charts = [];
+
+function setNav(name) { document.querySelectorAll('[data-nav]').forEach((a) => a.toggleAttribute('aria-current', false) || (a.dataset.nav === name && a.setAttribute('aria-current', 'page'))); }
+
+// ---- Grade switch (High School / Middle School), shared by team lists
+let evGrade = '';
+const gradeKeep = (id) => !evGrade || D.teams.get(id)?.grade === evGrade;
+function gradeSwitch(ids) {
+  const grades = [...new Set(ids.map((id) => D.teams.get(id)?.grade).filter(Boolean))].sort();
+  const on = grades.includes(UI.grade) ? UI.grade : '';
+  const html = grades.length ? `<select id="grade" aria-label="Grade level"><option value="">All grades</option>${grades.map((g) => `<option ${on === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : '';
+  return { on, html };
+}
+
+// ---- Events (home)
+// Event types come from the listing's qualification and format fields, with the name as a backstop.
+const TYPES = [
+  ['signature', 'Signature', (e) => e.qual === 'Signature Event' || /signature/i.test(e.name)],
+  ['local', 'Local qualifier', (e) => e.qual === 'Qualifying Event'],
+  ['regional', 'Regional championship', (e) => e.qual === 'Event Region Championship' || /regional championship/i.test(e.name)],
+  ['conference', 'Conference championship', (e) => e.qual === 'Conference Championship'],
+  ['state', 'State championship', (e) => e.qual === 'State Championship' || /state championship/i.test(e.name)],
+  ['national', 'National championship', (e) => /national championship/i.test(e.qual || '') || /nationals\b|national championship/i.test(e.name)],
+  ['worlds', 'Worlds', (e) => /world championship|\bworlds\b/i.test(`${e.qual || ''} ${e.name}`)],
+  ['jrotc', 'JROTC', (e) => /jrotc/i.test(`${e.qual || ''} ${e.name}`)],
+  ['skills', 'Skills only', (e) => /skills[ -]only|\(skills\b/i.test(e.name) || (e.played && D.skillE.has(e.id) && !D.byEvent.has(e.id))],
+  ['league', 'League', (e) => e.kind === 'league' || /\bleague\b/i.test(e.name)],
+  ['scrimmage', 'Scrimmage', (e) => e.qual === 'Scrimmage' || /scrimmage/i.test(e.name)],
+  ['remote', 'Remote / virtual', (e) => e.kind === 'virtual' || /\bremote\b/i.test(e.name)],
+  ['workshop', 'Workshop', (e) => e.kind === 'workshop' || /workshop/i.test(e.name)],
+];
+const typeTest = (key) => TYPES.find((t) => t[0] === key)?.[2];
+function eventGrades(id) {
+  S.eg ??= new Map();
+  if (!S.eg.has(id)) S.eg.set(id, new Set((D.regsE.get(id) || []).map((t) => D.teams.get(t)?.grade).filter(Boolean)));
+  return S.eg.get(id);
+}
+let evShown = 40, filtersOpen = false;
+function leaderboard(prog) {
+  const coop = progCoop(prog);
+  const top = [...seasonStats().values()].filter((s) => s.prog === prog && s.rank).sort((a, b) => a.rank - b.rank);
+  const inGrade = top.filter((s) => D.teams.get(s.id)?.grade === UI.grade);
+  const shown = (inGrade.length ? inGrade : top).slice(0, 5);
+  return `<div class="panel"><h3>Top ${esc(PROG[prog])}${inGrade.length ? ` ${esc(UI.grade.toLowerCase())}` : ''} teams</h3>${shown.map((s, i) => `<div class="lead"><i>${i + 1}</i><div>${teamLink(s.id)}</div><b>${fmt1(s.rating)}</b></div>`).join('') || '<p class="muted small">No results yet.</p>'}
+    <a class="btn ghost more" href="#rankings-${prog}" style="text-decoration:none">All rankings</a></div>`;
+}
+function viewHome() {
+  setNav('home');
+  document.body.classList.add('home');
+  const teams = Object.values(notes()).filter((n) => n.star).map((n) => D.teamKey.get(`${n.prog}|${n.number}`)).filter(Boolean);
+  const skus = pinned();
+  const events = [...D.events.values()].filter((e) => skus.includes(e.sku)).sort((a, b) => (a.start < b.start ? -1 : 1));
+  const teamRow = (t) => {
+    const s = stat(t.id);
+    const next = (D.regsT.get(t.id) || []).map((id) => D.events.get(id)).filter((e) => e && !e.played && e.start >= TODAY).sort((a, b) => (a.start < b.start ? -1 : 1))[0];
+    const facts = [s.rating != null ? `${ratingLabel(t.prog)} ${fmt1(s.rating)}` : '', s.rank ? `Season rank #${s.rank}` : '', s.games && !progCoop(t.prog) ? `${s.w}-${s.l}-${s.t}` : '', s.skills ? `Skills ${s.skills}` : ''].filter(Boolean);
+    return `<div class="pin"><div><a class="tm" href="#team-${t.id}">${esc(t.number)}</a> <span>${esc(t.name || '')}</span> ${tagP(t.prog)}
+      <div class="muted small">${facts.join(' · ') || 'No results yet'}</div>
+      ${next ? `<div class="muted small">Next: <a href="#event-${next.id}">${esc(next.name)}</a>, ${esc(fmtDate(next.start))}</div>` : ''}</div>${starBtn(t)}</div>`;
+  };
+  const eventRow = (e) => {
+    const n = (D.regsE.get(e.id) || []).length;
+    return `<div class="pin"><div><a class="pinname" href="#event-${e.id}">${esc(e.name)}</a>
+      <div class="muted small">${tagP(e.prog)} ${esc([fmtDate(e.start), place(e), n ? count(n, 'team') : ''].filter(Boolean).join(' · '))}</div></div>${pinBtn(e)}</div>`;
+  };
+  view.innerHTML = `
+    <section class="hero"><h1>Home</h1>
+      <div class="search"><input id="hsearch" type="search" placeholder="Search teams or events" autocomplete="off" aria-label="Search teams and events"><div class="sres" hidden></div></div></section>
+    <p class="phoneonly"><a class="btn ghost" href="#compare">Compare teams</a> <a class="btn ghost" href="#notes">My notes</a></p>
+    <div class="grid2 even">
+      <div class="panel"><h3>Pinned teams</h3>${teams.map(teamRow).join('') || '<p class="muted small">Search for a team, open it and tap ★ to pin it here.</p>'}</div>
+      <div class="panel"><h3>Pinned events</h3>${events.map(eventRow).join('') || '<p class="muted small">Open an event and tap ★ to pin it here. <a href="#events">Browse events</a></p>'}</div>
+    </div>`;
+  bindSearch($('#hsearch'));
+}
+const isHome = () => (location.hash.slice(1) || 'home') === 'home';
+function viewEvents() {
+  setNav('events');
+  document.body.classList.add('home');
+  const regions = [...new Set([...D.events.values()].map((e) => e.region).filter(Boolean))].sort();
+  const grade = ['High School', 'Middle School'].includes(UI.grade) ? UI.grade : '';
+  let list = [...D.events.values()].filter((e) =>
+    (!grade || eventGrades(e.id).has(grade)) &&
+    (!UI.evProg || e.prog === UI.evProg) && (!UI.evRegion || e.region === UI.evRegion) &&
+    (UI.evTab === 'upcoming' ? !e.played && (e.start >= TODAY || e.ahead) : e.played));
+  const types = TYPES.map(([k, label, test]) => ({ k, label, n: list.filter(test).length })).filter((t) => t.n || t.k === UI.evType);
+  const inType = typeTest(UI.evType);
+  if (inType) list = list.filter(inType);
+  list.sort((a, b) => (UI.evTab === 'upcoming' ? (a.start < b.start ? -1 : 1) : (a.start > b.start ? -1 : 1)));
+  const row = (e) => {
+    const n = (D.regsE.get(e.id) || []).length;
+    return `<a class="ev" href="#event-${e.id}"><b>${esc(e.name)}</b><span class="meta">${tagP(e.prog)} <span>${esc(place(e))}</span>${n ? `<span>${count(n, 'team')}</span>` : ''}</span><time>${esc(fmtDate(e.start))}</time></a>`;
+  };
+  const pick = (id, label, all, options, on) => `<select id="${id}" aria-label="${label}"><option value="">${all}</option>${options.map(([v, l]) => `<option value="${esc(v)}" ${on === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  view.innerHTML = `
+    <section class="hero"><h1>Events</h1>
+      <div class="search"><input id="hsearch" type="search" placeholder="Search teams or events" autocomplete="off" aria-label="Search teams and events"><div class="sres" hidden></div></div></section>
+    <div class="filters ${filtersOpen || grade || UI.evType || UI.evRegion ? 'open' : ''}">
+      <div class="seg"><button data-act="evtab" data-v="upcoming" aria-pressed="${UI.evTab === 'upcoming'}">Upcoming</button><button data-act="evtab" data-v="done" aria-pressed="${UI.evTab === 'done'}">Results</button></div>
+      ${pick('evProg', 'Program', 'All programs', Object.entries(PROG), UI.evProg)}
+      ${pick('grade', 'Grade level', 'All grades', [['High School', 'High School'], ['Middle School', 'Middle School']], grade)}
+      ${pick('evType', 'Event type', 'All types', types.map((t) => [t.k, t.label]), UI.evType)}
+      ${pick('evRegion', 'Region', 'All regions', regions.map((r) => [r, r]), UI.evRegion)}
+      <button class="btn ghost morefilters" data-act="filters">More filters</button>
+    </div>
+    <div class="panel"><div class="list">${list.slice(0, evShown).map(row).join('') || '<div class="empty">No events match these filters.</div>'}</div>
+      ${list.length > evShown ? `<button class="btn ghost more" data-act="evmore">Show more</button>` : ''}</div>
+    <p class="foot">Results synced ${esc(fmtDate(D.generated.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' }))}</p>`;
+  bindSearch($('#hsearch'));
+}
+
+// ---- Event
+function viewEvent(id, tab) {
+  setNav('events');
+  const e = D.events.get(id);
+  if (!e) return notFound('event');
+  const regs = (D.regsE.get(id) || []).filter((t) => D.teams.has(t));
+  const upcoming = !e.played;
+  const hasSched = (D.byEvent.get(id) || []).some((m) => m.round !== 1 && (m.red.length || m.blue.length));
+  tab = tab || (hasSched ? 'matches' : upcoming ? 'preview' : 'teams');
+  const tabs = [hasSched && ['matches', 'Matches'], !upcoming && ['rankings', 'Rankings'], upcoming && ['preview', 'Signed-up teams'], (upcoming || D.skillE.has(id)) && ['skills', 'Skills'], !upcoming && ['teams', 'Teams'], !upcoming && ['preview', 'Season form'], ['picklist', 'Picklist']].filter(Boolean);
+  const champs = upcoming ? [] : champions(id);
+  const grade = gradeSwitch(regs);
+  evGrade = grade.on;
+  view.innerHTML = `
+    <div class="head"><div><div class="sub" style="margin:0 0 8px">${tagP(e.prog)} <span>${esc(fmtDate(e.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}</span> <span>${esc(place(e))}</span> ${e.qual ? `<span class="pill">${esc(e.qual)}</span>` : ''} ${e.status ? `<span class="pill">${esc(e.status)}</span>` : ''}</div><h1>${esc(e.name)} ${pinBtn(e)}</h1><div class="sub">${esc(e.sku)} · ${regs.length} teams${upcoming ? ` · ${regs.filter((t) => stat(t).games || stat(t).opr != null).length} have played this season` : ''}</div></div></div>
+    ${champs.map((c) => `<div class="champ">Champions${champs.length > 1 ? ' · division ' + c.div : ''} ${c.teams.length ? c.teams.map((t) => teamLink(t, { name: false })).join(' ') : '<span>not decided</span>'}<small>${esc(c.detail)}</small></div>`).join('')}
+    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-act="evt" data-ev="${id}" data-v="${k}" aria-selected="${tab === k}">${esc(l)}</button>`).join('')}</div>
+    ${['teams', 'rankings', 'skills', 'preview'].includes(tab) ? `<div class="chips">${grade.html}</div>` : ''}
+    <div id="evbody"></div>`;
+  const body = $('#evbody');
+  if (tab === 'teams') body.innerHTML = eventTeams(id);
+  else if (tab === 'rankings') body.innerHTML = eventRankings(id);
+  else if (tab === 'matches') { body.innerHTML = eventMatches(id); renderMatches(id); }
+  else if (tab === 'skills') body.innerHTML = upcoming ? signupSkills(id, regs.filter(gradeKeep)) : eventSkills(id);
+  else if (tab === 'picklist') body.innerHTML = picklist(id, regs);
+  else body.innerHTML = fieldPreview(id, regs.filter(gradeKeep));
+}
+
+function eventTeams(id) {
+  const o = eventOPR(id), rk = new Map((D.rankE.get(id) || []).map((r) => [r.team, r])), sk = new Map((D.skillE.get(id) || []).map((s) => [s.team, s]));
+  const teams = (D.regsE.get(id) || []).filter((t) => D.teams.has(t) && gradeKeep(t));
+  const coop = eventCoop(id);
+  const key = UI.etSort || 'opr';
+  const cols = [
+    { k: 'team', h: 'Team', r: (t) => teamLink(t), v: (t) => D.teams.get(t).number, asc: true },
+    { k: 'rank', h: 'Place', n: 1, r: (t) => rk.get(t)?.rank ?? '–', v: (t) => rk.get(t)?.rank, asc: true },
+    ...(coop ? [] : [{ k: 'rec', h: 'W-L-T', n: 1, r: (t) => { const r = rk.get(t); return r ? `${r.w}-${r.l}-${r.t}` : '–'; }, v: (t) => rk.get(t)?.w }]),
+    { k: 'opr', h: 'OPR', n: 1, r: (t) => fmt1(o.get(t)?.opr), v: (t) => o.get(t)?.opr },
+    { k: 'skills', h: 'Skills', n: 1, r: (t) => (sk.get(t) ? `${sk.get(t).tot}` : '–'), v: (t) => sk.get(t)?.tot },
+  ];
+  return `<div class="panel">${table(cols, sortTable(teams, cols, key), key, 'et')}<p class="muted small" style="margin:10px 0 0">OPR is each team's estimated points contribution per match, solved from qualification scores${coop ? ' (shared partner scores in this cooperative game)' : ''}.</p></div>`;
+}
+
+function eventRankings(id) {
+  const rs = (D.rankE.get(id) || []).filter((r) => gradeKeep(r.team)).sort((a, b) => a.div - b.div || a.rank - b.rank);
+  if (!rs.length) return '<div class="empty">No rankings published for this event.</div>';
+  const coop = eventCoop(id);
+  const cols = [
+    { k: 'rank', h: '#', n: 1, r: (r) => r.rank }, { k: 'team', h: 'Team', r: (r) => teamLink(r.team) },
+    ...(coop ? [] : [{ k: 'rec', h: 'W-L-T', n: 1, hide: 1, r: (r) => `${r.w}-${r.l}-${r.t}` }, { k: 'wp', h: 'WP', n: 1, r: (r) => r.wp }, { k: 'ap', h: 'AP', n: 1, hide: 1, r: (r) => r.ap }, { k: 'sp', h: 'SP', n: 1, hide: 1, r: (r) => r.sp }]),
+    { k: 'avg', h: 'Avg pts', n: 1, r: (r) => fmt1(r.avg) },
+  ];
+  return `<div class="panel">${table(cols, rs)}</div>`;
+}
+
+const isAhead = (m) => (D.events.get(m.ev)?.start || '') >= TODAY || (m.time || '').slice(0, 10) >= TODAY;
+const matchName = (m) => `${ROUND[m.round] || 'M'}${m.round === 1 || m.round === 2 ? m.num : ` ${m.inst}-${m.num}`}`;
+const clock = (m) => (m.time ? new Date(m.time + 'Z').toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '–');
+const chance = (p) => `<b class="${p >= 0.5 ? 'red' : 'blue'}">${p >= 0.5 ? 'Red' : 'Blue'} ${pct(Math.max(p, 1 - p))}</b>`;
+
+function matchTable(ms, me) {
+  const coop = ms.every(isCoop);
+  const side = (ids) => ids.map((t) => teamChip(t, me)).join('');
+  const rows = ms.map((m) => {
+    const solo = isCoop(m), est = !m.scored && isAhead(m) ? predict(m.red, solo ? [] : m.blue) : null;
+    let score, pick = '–';
+    if (solo) {
+      score = m.scored ? `<span class="box">${m.rs}</span>` : est ? `<span class="box est">${fmt0(est.rs)}</span>` : '–';
+    } else if (m.scored) {
+      score = `<span class="box r ${m.rs > m.bs ? 'won' : ''}">${m.rs}</span><span class="box b ${m.bs > m.rs ? 'won' : ''}">${m.bs}</span>`;
+      if (m.pre != null) { const hit = m.rs !== m.bs && (m.rs > m.bs) === (m.pre >= 0.5); pick = `${chance(m.pre)} <span class="${m.rs === m.bs ? 'muted' : hit ? 'win' : 'loss'}">${m.rs === m.bs ? 'tie' : hit ? '✓' : '✗'}</span>`; }
+    } else if (est) {
+      score = `<span class="box r est">${fmt0(est.rs)}</span><span class="box b est">${fmt0(est.bs)}</span>`;
+      pick = chance(est.p);
+    } else score = '–';
+    return `<tr><td><b class="mn">${esc(matchName(m))}</b></td><td class="hide-s muted">${esc(clock(m))}</td><td class="al red" ${solo ? 'colspan="1"' : ''}>${side(m.red)}</td><td class="sc">${score}</td>${coop ? '' : `<td class="al blue">${side(m.blue)}</td><td class="n pick">${pick}</td>`}</tr>`;
+  }).join('');
+  return `<div class="scroll"><table class="mt"><thead><tr><th>Match</th><th class="hide-s">Time</th><th>${coop ? 'Partners' : 'Red'}</th><th class="sc">Score</th>${coop ? '' : '<th>Blue</th><th class="n">Pick</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+let matchQ = '';
+function eventMatches(id) {
+  const all = (D.byEvent.get(id) || []).filter((m) => m.round !== 1 && (m.red.length || m.blue.length));
+  if (!all.length) return '<div class="empty">No match schedule is published for this event.</div>';
+  const called = all.filter((m) => m.scored && m.pre != null && !isCoop(m) && m.rs !== m.bs);
+  const right = called.filter((m) => (m.rs > m.bs) === (m.pre >= 0.5)).length;
+  const note = [called.length ? `The pick called ${right} of ${called.length} results before they were played.` : '', all.some((m) => !m.scored && isAhead(m)) ? 'Dashed scores are estimates.' : '', all.some((m) => m.time) ? 'Times are shown in your time zone.' : '', called.length && called.length < all.length ? 'A dash under Pick means there was too little history to call it.' : ''].filter(Boolean).join(' ');
+  return `<div class="bar-row"><input type="text" id="mq" data-ev="${id}" placeholder="Filter by team" value="${esc(matchQ)}" aria-label="Show one team's matches"><span class="muted small">${note}</span></div><div id="mbody" class="stackv"></div>`;
+}
+function renderMatches(id) {
+  const box = $('#mbody'); if (!box) return;
+  const q = matchQ.trim().toUpperCase();
+  const mine = q ? (D.regsE.get(id) || []).find((t) => D.teams.get(t)?.number.toUpperCase() === q) : null;
+  const all = (D.byEvent.get(id) || []).filter((m) => m.round !== 1 && (m.red.length || m.blue.length) && (!q || m.red.concat(m.blue).some((t) => D.teams.get(t)?.number.toUpperCase().startsWith(q))));
+  const groups = [['Qualification matches', all.filter((m) => m.round === 2)], ...[[16, 'Round robin'], [15, 'Finals (top teams)'], [6, 'Round of 16'], [3, 'Quarterfinals'], [4, 'Semifinals'], [5, 'Finals']].map(([r, l]) => [l, all.filter((m) => m.round === r)])];
+  const me = mine ? [mine] : null;
+  box.innerHTML = groups.filter(([, ms]) => ms.length).map(([l, ms]) => {
+    const divs = [...new Set(ms.map((m) => m.div))];
+    return divs.map((d) => `<div class="panel"><h3>${esc(l)}${divs.length > 1 ? ` · division ${d}` : ''} <span class="muted small">${ms.filter((m) => m.div === d).length}</span></h3>${matchTable(ms.filter((m) => m.div === d), me)}</div>`).join('');
+  }).join('') || '<div class="empty">No matches for that team number.</div>';
+}
+
+function eventSkills(id) {
+  const rows = (D.skillE.get(id) || []).filter((s) => D.teams.has(s.team) && s.tot > 0 && gradeKeep(s.team)).sort((a, b) => b.tot - a.tot || b.pr - a.pr).map((s, i) => ({ ...s, n: i + 1 }));
+  if (!rows.length) return '<div class="empty">No skills scores published for this event.</div>';
+  return `<div class="panel">${table([{ h: '#', n: 1, r: (s) => s.n }, { h: 'Team', r: (s) => teamLink(s.team) }, { h: 'Score', n: 1, r: (s) => `<b>${s.tot}</b>` }, { h: 'Driver', n: 1, hide: 1, r: (s) => s.dr || '–' }, { h: 'Programming', n: 1, r: (s) => s.pr || '–' }], rows)}</div>`;
+}
+
+// Before an event: the season-best skills of everyone signed up.
+function signupSkills(id, regs) {
+  const e = D.events.get(id);
+  const best = new Map(skillsBoard(e.prog, '').map((r) => [r.t.id, r]));
+  const rows = regs.map((t) => best.get(t)).filter(Boolean).sort((a, b) => a.rank - b.rank).map((r, i) => ({ ...r, n: i + 1 }));
+  if (!rows.length) return '<div class="empty">None of the signed-up teams has a skills score this season.</div>';
+  return `<div class="panel">${table([
+    { h: '#', n: 1, r: (r) => r.n }, { h: 'Team', r: (r) => teamLink(r.t.id) },
+    { h: 'Best', n: 1, r: (r) => `<b class="num">${r.tot}</b>` }, { h: 'Driver', n: 1, r: (r) => r.dr || '–' }, { h: 'Prog.', n: 1, hide: 1, r: (r) => r.pr || '–' },
+    { h: 'World', n: 1, r: (r) => `#${r.rank}` }, { h: 'Set at', hide: 1, r: (r) => eventLink(r.ev) },
+  ], rows)}<p class="muted small" style="margin:10px 0 0">${regs.length - rows.length} of ${regs.length} signed-up teams have no skills score yet.</p></div>`;
+}
+
+// Skills standings: each team's best single-event total, ties broken by programming.
+function skillsBoard(prog, grade) {
+  S.sk ??= new Map();
+  const key = `${prog}|${grade}`;
+  if (S.sk.has(key)) return S.sk.get(key);
+  const rows = [];
+  for (const [tid, list] of D.skillT) {
+    const t = D.teams.get(tid);
+    if (!t || t.prog !== prog || (grade && t.grade !== grade)) continue;
+    const best = list.filter((s) => D.events.has(s.ev)).sort((a, b) => b.tot - a.tot || b.pr - a.pr)[0];
+    if (best && best.tot > 0) rows.push({ t, ...best });
+  }
+  rows.sort((a, b) => b.tot - a.tot || b.pr - a.pr || b.dr - a.dr);
+  rows.forEach((r, i) => (r.rank = i + 1));
+  S.sk.set(key, rows); return rows;
+}
+function skillsCard(prog) {
+  const inGrade = UI.grade ? skillsBoard(prog, UI.grade) : [];
+  const top = (inGrade.length ? inGrade : skillsBoard(prog, '')).slice(0, 5);
+  return `<div class="panel"><h3>Top ${esc(PROG[prog])}${inGrade.length ? ` ${esc(UI.grade.toLowerCase())}` : ''} skills</h3>${top.map((r) => `<div class="lead"><i>${r.rank}</i><div>${teamLink(r.t.id)}</div><b>${r.tot}</b></div>`).join('') || '<p class="muted small">No skills scores yet.</p>'}
+    <a class="btn ghost more" href="#skills-${prog}">All skills rankings</a></div>`;
+}
+function viewSkills(prog) {
+  setNav('skills');
+  prog = prog || UI.skProg || 'ACH'; if (UI.skProg !== prog) { UI.skProg = prog; UI.skPage = 0; UI.skRegion = ''; saveUI(); }
+  const grade = gradeSwitch(skillsBoard(prog, '').map((r) => r.t.id));
+  const all = skillsBoard(prog, grade.on);
+  const regions = [...new Set(all.map((r) => r.t.region).filter(Boolean))].sort();
+  const q = (UI.skQ || '').toLowerCase();
+  const rows = all.filter((r) => (!UI.skRegion || r.t.region === UI.skRegion) && (!q || `${r.t.number} ${r.t.name} ${r.t.org}`.toLowerCase().includes(q)));
+  const page = Math.min(UI.skPage || 0, Math.max(0, Math.ceil(rows.length / 100) - 1));
+  view.innerHTML = `
+    <div class="head"><div><h1>World skills rankings</h1><div class="sub">Best score from one event. Not an official RECF list.</div></div></div>
+    <div class="tabs">${['ACH', 'ENG', 'ADC', 'PRO'].map((p) => `<a href="#skills-${p}" aria-selected="${p === prog}">${esc(PROG[p])}</a>`).join('')}</div>
+    <div class="chips">${grade.html}
+      <select id="skRegion" aria-label="Region"><option value="">All regions</option>${regions.map((r) => `<option ${UI.skRegion === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
+      <input type="search" id="skQ" placeholder="Filter teams" value="${esc(UI.skQ || '')}" style="flex:1 1 200px"></div>
+    <div class="panel">${rows.length ? table([
+      { h: '#', n: 1, r: (r) => r.rank },
+      { h: 'Team', r: (r) => teamLink(r.t.id) },
+      { h: 'Score', n: 1, r: (r) => `<b class="num">${r.tot}</b>` },
+      { h: 'Driver', n: 1, r: (r) => r.dr || '–' },
+      { h: 'Prog.', n: 1, r: (r) => r.pr || '–' },
+    ], rows.slice(page * 100, page * 100 + 100)) : '<div class="empty">No skills scores match these filters.</div>'}
+    ${rows.length > 100 ? `<div class="pager"><span class="muted small">${page * 100 + 1}–${Math.min(rows.length, page * 100 + 100)} of ${rows.length}</span><button class="btn ghost" data-act="skpage" data-v="${page - 1}" ${page === 0 ? 'disabled' : ''}>Previous</button><button class="btn ghost" data-act="skpage" data-v="${page + 1}" ${(page + 1) * 100 >= rows.length ? 'disabled' : ''}>Next</button></div>` : ''}</div>`;
+}
+
+function fieldPreview(id, regs) {
+  const e = D.events.get(id);
+  const rows = regs.map((t) => ({ t, s: stat(t) })).sort((a, b) => (b.s.rating ?? -1e9) - (a.s.rating ?? -1e9));
+  const coop = progCoop(e.prog);
+  const key = UI.fpSort || 'rating';
+  const cols = [
+    { k: 'team', h: 'Team', r: (r) => teamLink(r.t) + (r.s.events.size ? '' : '<span class="nm">No results yet</span>'), v: (r) => D.teams.get(r.t).number, asc: true },
+    { k: 'rating', h: ratingLabel(e.prog), n: 1, r: (r) => fmt1(r.s.rating), v: (r) => r.s.rating },
+    { k: 'rank', h: 'Season rank', n: 1, hide: 1, r: (r) => (r.s.rank ? `${r.s.rank}` : '–'), v: (r) => r.s.rank, asc: true },
+    ...(coop ? [{ k: 'avg', h: 'Avg score', n: 1, r: (r) => fmt1(r.s.avg), v: (r) => r.s.avg }] : [{ k: 'rec', h: 'W-L-T', n: 1, r: (r) => (r.s.games ? `${r.s.w}-${r.s.l}-${r.s.t}` : '–'), v: (r) => r.s.winPct }]),
+    { k: 'skills', h: 'Skills', n: 1, r: (r) => (r.s.skills ? r.s.skills : '–'), v: (r) => r.s.skills || null },
+    { k: 'note', h: '', r: (r) => { const t = D.teams.get(r.t); const n = noteOf(t); return `${starBtn(t)}${n && n.text ? '<span class="pill">note</span>' : ''}`; } },
+  ];
+  if (!regs.length) return '<div class="empty">RECFevents.org lists no signed-up teams for this event yet.</div>';
+  const about = e.played ? '' : `<p class="muted small" style="margin:0 0 10px">Season rank is out of all ${esc(PROG[e.prog])} teams. #1 is best.</p>`;
+  return `${about}<div class="panel">${table(cols, sortTable(rows, cols, key), key, 'fp')}</div>`;
+}
+
+function picklist(id, regs) {
+  const pl = store.get('pl.' + id, { order: [], dnp: [] });
+  const keyOf = (t) => D.teams.get(t)?.key;
+  const all = regs.map((t) => keyOf(t)).filter(Boolean);
+  // Default order: season rating.
+  const ranked = regs.slice().sort((a, b) => (stat(b).rating ?? -1e9) - (stat(a).rating ?? -1e9)).map(keyOf);
+  const order = pl.order.filter((k) => all.includes(k)).concat(ranked.filter((k) => !pl.order.includes(k)));
+  const items = order.map((k) => D.teamKey.get(k)).filter(Boolean);
+  if (!items.length) return '<div class="empty">No registered teams to rank yet.</div>';
+  return `<div class="grid2"><div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Your alliance picklist</h3><span><button class="btn ghost" data-act="plcopy" data-ev="${id}">Copy as text</button> <button class="btn ghost" data-act="plreset" data-ev="${id}">Reset to ratings</button></span></div>
+    <div class="pl">${items.map((t, i) => { const s = stat(t.id); const dnp = pl.dnp.includes(t.key); return `<div class="pli ${dnp ? 'dnp' : ''}"><div><a class="tm" href="#team-${t.id}">${esc(t.number)}</a> <span class="muted small">${esc(t.name || '')}</span><div class="small muted">${ratingLabel(t.prog)} ${fmt1(s.rating)}${s.games ? ` · ${s.w}-${s.l}-${s.t}` : ''}${s.skills ? ` · skills ${s.skills}` : ''}${noteOf(t)?.text ? ' · ' + esc(noteOf(t).text.slice(0, 60)) : ''}</div></div><div class="acts"><button class="icon" data-act="plmove" data-ev="${id}" data-k="${esc(t.key)}" data-d="-1" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>↑</button><button class="icon" data-act="plmove" data-ev="${id}" data-k="${esc(t.key)}" data-d="1" aria-label="Move down" ${i === items.length - 1 ? 'disabled' : ''}>↓</button><button class="icon" data-act="pldnp" data-ev="${id}" data-k="${esc(t.key)}" aria-label="Do not pick" title="Do not pick">✕</button></div></div>`; }).join('')}</div>
+    <span id="plmsg" class="saved"></span></div>
+    <div class="panel"><h3>How to use it</h3><p class="muted small" style="margin:0">The list starts in order of season rating. Move teams up or down as you scout, and mark teams you won't pick with ✕. It saves in this browser automatically. Use "Copy as text" to share it with your drive team.</p></div></div>`;
+}
+
+// ---- Pros and cons: each number is compared with every other team in the same program.
+// A team is "strong" in the top quarter and "weak" in the bottom third.
+function prosCons(t, s) {
+  const pros = [], cons = [];
+  const peers = [...seasonStats().values()].filter((x) => x.prog === t.prog && (x.games || x.opr != null));
+  const skills = skillsBoard(t.prog, '');
+  const judge = (value, values, good, bad) => {
+    if (value == null || values.length < 20) return;
+    const below = values.filter((v) => v < value).length / values.length;
+    const above = values.filter((v) => v > value).length / values.length;
+    if (above <= 0.25) pros.push(good(Math.max(1, Math.round(above * 100))));
+    else if (below <= 0.33) cons.push(bad(Math.max(1, Math.round(below * 100))));
+  };
+  const of = (key) => peers.map((x) => x[key]).filter((v) => v != null);
+  const coop = progCoop(t.prog);
+  if (!coop) {
+    judge(s.rating, of('rating'), (n) => `Top ${n}% TrueSkill (${fmt1(s.rating)})`, () => `Low TrueSkill (${fmt1(s.rating)})`);
+    if (s.games >= 6) judge(s.winPct, peers.filter((x) => x.games >= 6).map((x) => x.winPct), () => `Wins a lot: ${pct(s.winPct)} of matches`, () => `Wins only ${pct(s.winPct)} of matches`);
+    judge(s.ccwm, of('ccwm'), () => `Outscores opponents (CCWM ${fmt1(s.ccwm)})`, () => `Tends to be outscored (CCWM ${fmt1(s.ccwm)})`);
+  }
+  judge(s.opr, of('opr'), (n) => `Top ${n}% scorer (OPR ${fmt1(s.opr)})`, () => `Adds few points (OPR ${fmt1(s.opr)})`);
+  const best = skills.find((r) => r.t.id === t.id);
+  if (!best) cons.push('No skills score this season');
+  else {
+    judge(best.dr, skills.map((r) => r.dr), () => `Strong driver skills (${best.dr})`, () => `Weak driver skills (${best.dr})`);
+    if (!best.pr) cons.push('No programming skills score');
+    else judge(best.pr, skills.map((r) => r.pr), () => `Strong programming skills (${best.pr})`, () => `Weak programming skills (${best.pr})`);
+  }
+  const scores = s.scores;
+  if (scores.length >= 10 && s.avg) {
+    const recent = scores.slice(-6).reduce((a, b) => a + b, 0) / 6;
+    if (recent >= s.avg * 1.12) pros.push(`Improving: ${fmt0(recent)} points in the last 6 matches, ${fmt0(s.avg)} on the season`);
+    else if (recent <= s.avg * 0.88) cons.push(`Slipping: ${fmt0(recent)} points in the last 6 matches, ${fmt0(s.avg)} on the season`);
+    const spread = (x) => { const m = x.reduce((a, b) => a + b, 0) / x.length; return m ? Math.sqrt(x.reduce((a, b) => a + (b - m) ** 2, 0) / x.length) / m : null; };
+    judge(-spread(scores), peers.filter((x) => x.scores.length >= 10).map((x) => -spread(x.scores)), () => 'Consistent scores from match to match', () => 'Scores swing a lot from match to match');
+  }
+  if (s.titles.length) pros.push(`${s.titles.length} tournament ${s.titles.length === 1 ? 'title' : 'titles'}`);
+  if (scores.length && scores.length < 8) cons.push(`Only ${count(scores.length, 'match', 'matches')} so far, so these numbers are less certain`);
+  return { pros, cons };
+}
+function prosConsPanel(t, s) {
+  if (!s.scores.length) return '';
+  const { pros, cons } = prosCons(t, s);
+  const list = (items) => (items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing stands out.</p>');
+  return `<div class="panel proscons"><div><h3 class="win">Pros</h3>${list(pros)}</div><div><h3 class="loss">Cons</h3>${list(cons)}</div></div>`;
+}
+
+// ---- Team
+function viewTeam(id) {
+  setNav('');
+  const t = D.teams.get(id);
+  if (!t) return notFound('team');
+  const s = stat(id), coop = progCoop(t.prog);
+  const evs = [...new Set([...(D.regsT.get(id) || [])])].map((e) => D.events.get(e)).filter(Boolean).sort((a, b) => (a.start > b.start ? -1 : 1));
+  const past = evs.filter((e) => e.played), up = evs.filter((e) => !e.played && e.start >= TODAY).reverse();
+  const n = noteOf(t) || { r: {}, tags: [], text: '' };
+  const ms = (D.byTeam.get(id) || []).filter((m) => m.round !== 1);
+  view.innerHTML = `
+    <div class="head"><div><div class="sub" style="margin:0 0 8px">${tagP(t.prog)} ${t.grade ? `<span>${esc(t.grade)}</span>` : ''} <span>${esc(place(t))}</span></div>
+      <h1>${esc(t.number)} ${starBtn(t)}</h1><div class="sub" style="font-size:17px;color:var(--ink)">${esc(t.name || '')}${t.org ? ` <span class="muted" style="font-size:15px">${esc(t.org)}</span>` : ''}</div></div>
+      <div><a class="btn ghost" href="#compare-${t.id}" style="text-decoration:none">Compare</a> <a class="btn ghost" href="#predict-${t.id}" style="text-decoration:none">Predict</a></div></div>
+    <div class="figs">
+      ${fig(fmt1(s.rating), `${ratingLabel(t.prog)}${s.rank ? ` · #${s.rank} of ${s.of}` : ''}`)}
+      ${coop ? fig(fmt1(s.avg), 'avg partner score') : fig(s.games ? `${s.w}-${s.l}-${s.t}` : '–', `record${s.games ? ` · ${pct(s.winPct)} won` : ''}`)}
+      ${fig(s.skills || '–', `best skills${skillsBoard(t.prog, '').find((r) => r.t.id === id) ? ` · #${skillsBoard(t.prog, '').find((r) => r.t.id === id).rank} in ${PROG[t.prog]}` : ''}`)}
+      ${fig(s.titles.length, s.titles.length === 1 ? 'tournament title' : 'tournament titles')}
+    </div>
+    ${prosConsPanel(t, s)}
+    <div class="grid2">
+      <div class="stackv">
+        ${ms.some((m) => !m.scored && isAhead(m)) ? `<div class="panel"><h3>Next matches</h3>${matchTable(ms.filter((m) => !m.scored && isAhead(m)), [id])}</div>` : ''}
+        <div class="panel hide-s"><h3>Match scores this season</h3>${ms.filter((m) => m.scored).length ? `<div class="fig" data-chart="team" data-team="${id}"></div><p class="muted small" style="margin:6px 0 0">Each dot is the alliance score in one match${coop ? '' : ', green for wins and red for losses'}. The line is the 5-match average.</p>` : '<div class="empty">No scored matches yet.</div>'}</div>
+        <div class="panel"><h3>Events</h3>${past.length ? table([
+          { h: 'Event', r: (e) => `${eventLink(e.id)}<span class="nm">${esc(fmtDate(e.start))} · ${esc(place(e))}</span>` },
+          { h: 'Place', n: 1, r: (e) => (D.rankE.get(e.id) || []).find((r) => r.team === id)?.rank ?? '–' },
+          ...(coop ? [] : [{ h: 'W-L-T', n: 1, r: (e) => { const r = (D.rankE.get(e.id) || []).find((x) => x.team === id); return r ? `${r.w}-${r.l}-${r.t}` : '–'; } }]),
+          { h: 'OPR', n: 1, r: (e) => fmt1(eventOPR(e.id).get(id)?.opr) },
+          { h: 'Skills', n: 1, hide: 1, r: (e) => (D.skillE.get(e.id) || []).find((x) => x.team === id)?.tot ?? '–' },
+          { h: '', r: (e) => (s.titles.includes(e.id) ? '<span class="pill gold">Champion</span>' : '') },
+        ], past) : '<p class="muted">No results yet this season.</p>'}
+        ${up.length ? `<h3 style="margin-top:16px">Registered for</h3>${up.map((e) => `<a class="evrow" href="#event-${e.id}"><span class="pill">${esc(fmtDate(e.start))}</span> <b>${esc(e.name)}</b> <span class="muted small">${esc(place(e))}</span></a>`).join('')}` : ''}</div>
+        ${past.length ? `<div class="panel"><h3>Matches</h3>${past.map((e) => { const em = ms.filter((m) => m.ev === e.id); return em.length ? `<details ${e === past[0] ? 'open' : ''}><summary style="cursor:pointer;font-weight:600;padding:6px 0">${esc(e.name)} <span class="muted small">${count(em.length, 'match', 'matches')}</span></summary>${matchTable(em, [id])}</details>` : ''; }).join('')}</div>` : ''}
+      </div>
+      <div class="panel" style="position:sticky;top:84px"><h3>Your scouting notes</h3>
+        ${RATE_KEYS.map(([k, l]) => `<div class="rrow"><span class="small">${l}</span><div class="rate">${[1, 2, 3, 4, 5].map((v) => `<button data-act="rate" data-team="${id}" data-k="${k}" data-v="${v}" aria-pressed="${n.r?.[k] === v}" aria-label="${l} ${v}">${v}</button>`).join('')}</div></div>`).join('')}
+        <div class="tagsel">${NOTE_TAGS.map((g) => `<button data-act="ntag" data-team="${id}" data-v="${esc(g)}" aria-pressed="${(n.tags || []).includes(g)}">${esc(g)}</button>`).join('')}</div>
+        <label for="ntext" class="small muted">Notes</label>
+        <textarea id="ntext" data-team="${id}" placeholder="Robot design, auton routine, driver, who they work well with…">${esc(n.text || '')}</textarea>
+        <div style="margin-top:8px"><button class="btn" data-act="nsave" data-team="${id}">Save notes</button><span id="nmsg" class="saved"></span></div>
+        <p class="muted small" style="margin:10px 0 0">Saved in this browser only.${n.updated ? ` Last saved ${esc(new Date(n.updated).toLocaleString())}.` : ''}</p>
+      </div>
+    </div>`;
+  drawCharts();
+}
+
+function drawTeamChart(el) {
+  const id = +el.dataset.team; const coop = progCoop(D.teams.get(id)?.prog);
+  const ms = (D.byTeam.get(id) || []).filter((m) => m.round !== 1 && m.scored);
+  const pts = ms.map((m) => { const red = m.red.includes(id); const mine = red ? m.rs : m.bs, opp = red ? m.bs : m.rs; return { m, v: mine, res: coop || opp == null ? 0 : mine > opp ? 1 : mine < opp ? -1 : 0 }; });
+  const W = el.clientWidth, H = el.clientHeight, L = 36, R = 10, T = 14, B = 24;
+  if (W < 120 || H < 80 || !pts.length) return;
+  const max = Math.max(...pts.map((p) => p.v), 10), step = max > 200 ? 100 : max > 100 ? 50 : max > 40 ? 20 : 10, top = Math.ceil(max / step) * step;
+  const x = (i) => L + (pts.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (pts.length - 1)), y = (v) => T + (H - T - B) * (1 - v / top);
+  let s = '';
+  for (let v = 0; v <= top; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  // Event bands
+  let start = 0;
+  for (let i = 1; i <= pts.length; i++) if (i === pts.length || pts[i].m.ev !== pts[start].m.ev) {
+    const x0 = x(start) - 4, x1 = x(i - 1) + 4;
+    if (start > 0) s += `<line x1="${x0 - 2}" x2="${x0 - 2}" y1="${T}" y2="${H - B}" stroke="var(--line)" stroke-dasharray="3 3"/>`;
+    const e = D.events.get(pts[start].m.ev); if (x1 - x0 > 70) s += `<text x="${(x0 + x1) / 2}" y="${H - 6}" text-anchor="middle">${esc(fmtDate(e?.start))}</text>`;
+    start = i;
+  }
+  const avg = pts.map((_, i) => { const w = pts.slice(Math.max(0, i - 4), i + 1); return w.reduce((a, p) => a + p.v, 0) / w.length; });
+  s += `<polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${avg.map((v, i) => `${x(i)},${y(v)}`).join(' ')}"/>`;
+  const r = Math.max(2.5, Math.min(5, (W - L - R) / pts.length / 2.5));
+  s += pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.v)}" r="${r}" fill="${p.res === 1 ? 'var(--win)' : p.res === -1 ? 'var(--loss)' : 'var(--acc)'}" opacity=".75"><title>${esc(D.events.get(p.m.ev)?.name)}: ${p.v}</title></circle>`).join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Match scores over the season">${s}</svg>`;
+}
+const chartRO = new ResizeObserver((entries) => { for (const en of entries) if (en.target.dataset.chart === 'team') drawTeamChart(en.target); });
+function drawCharts() { charts.forEach((c) => chartRO.unobserve(c)); charts = [...view.querySelectorAll('[data-chart]')]; charts.forEach((c) => chartRO.observe(c)); }
+
+// ---- Rankings
+function viewRankings(prog) {
+  setNav('rankings');
+  prog = prog || UI.prog || 'ACH'; UI.prog = prog; saveUI();
+  const coop = progCoop(prog);
+  const regions = new Set();
+  let rows = [...seasonStats().values()].filter((s) => s.prog === prog && (s.games || s.opr != null || s.skills));
+  rows.forEach((s) => D.teams.get(s.id)?.region && regions.add(D.teams.get(s.id).region));
+  const grade = gradeSwitch(rows.map((s) => s.id));
+  if (grade.on) rows = rows.filter((s) => D.teams.get(s.id)?.grade === grade.on);
+  const place_ = new Map(rows.filter((s) => s.rank).sort((a, b) => a.rank - b.rank).map((s, i) => [s.id, i + 1]));
+  const q = (UI.rkQ || '').toLowerCase();
+  if (UI.rkRegion) rows = rows.filter((s) => D.teams.get(s.id)?.region === UI.rkRegion);
+  if (q) rows = rows.filter((s) => { const t = D.teams.get(s.id); return `${t.number} ${t.name} ${t.org} ${t.city}`.toLowerCase().includes(q); });
+  const key = UI.rkSort || 'rating';
+  const cols = [
+    { k: 'rank', h: '#', n: 1, r: (s) => place_.get(s.id) ?? '–', v: (s) => s.rank, asc: true },
+    { k: 'team', h: 'Team', r: (s) => teamLink(s.id), v: (s) => D.teams.get(s.id).number, asc: true },
+    { k: 'rating', h: ratingLabel(prog), n: 1, r: (s) => `<b>${fmt1(s.rating)}</b>`, v: (s) => s.rating },
+    ...(coop ? [{ k: 'avg', h: 'Avg score', n: 1, r: (s) => fmt1(s.avg), v: (s) => s.avg }] : [{ k: 'rec', h: 'W-L-T', n: 1, r: (s) => (s.games ? `${s.w}-${s.l}-${s.t}` : '–'), v: (s) => s.winPct }]),
+    { k: 'skills', h: 'Skills', n: 1, hide: 1, r: (s) => s.skills || '–', v: (s) => s.skills || null },
+  ];
+  const sorted = sortTable(rows, cols, key);
+  const page = Math.min(UI.rkPage || 0, Math.max(0, Math.ceil(sorted.length / 100) - 1));
+  view.innerHTML = `
+    <div class="head"><div><h1>${esc(PROG[prog])} rankings</h1><div class="sub">${coop ? 'Ranked by OPR: points a team adds per match.' : 'Ranked by TrueSkill, from match wins and losses.'}</div></div></div>
+    <div class="tabs">${['ACH', 'ENG', 'ADC', 'PRO', 'INS'].map((p) => `<a href="#rankings-${p}" aria-selected="${p === prog}">${esc(PROG[p])}</a>`).join('')}</div>
+    <div class="chips">${grade.html}<select id="rkRegion" aria-label="Region"><option value="">All regions</option>${[...regions].sort().map((r) => `<option ${UI.rkRegion === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select><input type="search" id="rkQ" placeholder="Filter teams" value="${esc(UI.rkQ || '')}" style="flex:1 1 200px"></div>
+    <div class="panel">${rows.length ? table(cols, sorted.slice(page * 100, page * 100 + 100), key, 'rk') : '<div class="empty">No teams with results in this program yet.</div>'}
+    ${sorted.length > 100 ? `<div class="pager"><span class="muted small">${page * 100 + 1}–${Math.min(sorted.length, page * 100 + 100)} of ${sorted.length}</span><button class="btn ghost" data-act="rkpage" data-v="${page - 1}" ${page === 0 ? 'disabled' : ''}>Previous</button><button class="btn ghost" data-act="rkpage" data-v="${page + 1}" ${(page + 1) * 100 >= sorted.length ? 'disabled' : ''}>Next</button></div>` : ''}</div>`;
+}
+
+// ---- Predict
+function teamFromInput(v, prog) {
+  v = (v || '').trim().toUpperCase(); if (!v) return null;
+  if (prog) { const t = D.teamKey.get(`${prog}|${v}`); if (t) return t; }
+  for (const t of D.teams.values()) if (t.number.toUpperCase() === v) return t;
+  return null;
+}
+function meetings(red, blue) {
+  const has = (side, ids) => side.some((t) => ids.includes(t));
+  const ms = D.matches.filter((m) => m.scored && m.round !== 1 && ((has(m.red, red) && has(m.blue, blue)) || (has(m.red, blue) && has(m.blue, red)))).sort(D.cmp).slice(-8).reverse();
+  return `<h3 style="margin-top:22px">Past meetings</h3>${ms.length ? matchTable(ms, red.concat(blue)) : '<p class="muted small">These teams have not played against each other this season.</p>'}`;
+}
+function viewPredict(seed) {
+  setNav('predict');
+  const st = store.get('pred', null) || (() => {
+    // Open with an example: the top four Achieve teams, 1+4 against 2+3.
+    const top = [...seasonStats().values()].filter((s) => s.prog === 'ACH' && s.rank).sort((a, b) => a.rank - b.rank).slice(0, 4).map((s) => D.teams.get(s.id).number);
+    return { prog: 'ACH', red: [top[0] || '', top[3] || ''], blue: [top[1] || '', top[2] || ''] };
+  })();
+  if (seed) { const t = D.teams.get(seed); if (t) { st.prog = t.prog; st.red[0] = t.number; } }
+  const coop = progCoop(st.prog);
+  view.innerHTML = `
+    <div class="head"><div><h1>Match predictor</h1><div class="sub">${coop ? 'Predicts the shared score of a partnership from each team\'s latest OPR.' : 'Predicts scores from each team\'s latest OPR, and the win chance from TrueSkill.'}</div></div></div>
+    <div class="chips">${['ACH', 'ENG', 'ADC'].map((p) => `<button class="chip" data-act="pprog" data-v="${p}" aria-pressed="${st.prog === p}">${esc(PROG[p])}</button>`).join('')}</div>
+    <form id="pform" class="vs" autocomplete="off">
+      <div class="side r"><h3 class="red">${coop ? 'Partner 1' : 'Red alliance'}</h3><input id="r0" type="text" placeholder="Team number" value="${esc(st.red[0])}">${coop ? '' : `<input id="r1" type="text" placeholder="Team number" value="${esc(st.red[1])}">`}</div>
+      <div class="side b"><h3 class="blue">${coop ? 'Partner 2' : 'Blue alliance'}</h3>${coop ? `<input id="r1" type="text" placeholder="Team number" value="${esc(st.red[1])}">` : `<input id="b0" type="text" placeholder="Team number" value="${esc(st.blue[0])}"><input id="b1" type="text" placeholder="Team number" value="${esc(st.blue[1])}">`}</div>
+    </form>
+    <div id="pout" class="panel" style="margin-top:18px"></div>`;
+  const run = () => {
+    const val = (id) => $('#' + id)?.value || '';
+    st.red = [val('r0'), val('r1')]; st.blue = [val('b0'), val('b1')]; store.set('pred', st);
+    const R = st.red.map((v) => teamFromInput(v, st.prog)), B = coop ? [] : st.blue.map((v) => teamFromInput(v, st.prog));
+    const bad = [...st.red, ...(coop ? [] : st.blue)].filter((v, i) => v.trim() && !(i < 2 ? R[i] : B[i - 2]));
+    const red = R.filter(Boolean).map((t) => t.id), blue = B.filter(Boolean).map((t) => t.id);
+    const out = $('#pout');
+    if (!red.length || (!coop && !blue.length)) { out.innerHTML = `<div class="empty">Enter team numbers above to see a prediction.${bad.length ? ` Not found: ${bad.map(esc).join(', ')}.` : ''}</div>`; return; }
+    const p = predict(red, blue);
+    const line = (ids) => ids.map((t) => { const s = stat(t); return `<div class="small">${teamLink(t, { name: false })} <span class="muted">OPR ${fmt1(s.oprLast ?? s.opr)}${s.mu != null ? ` · TrueSkill ${fmt1(s.mu - 3 * s.sigma)}` : ''}</span></div>`; }).join('');
+    out.innerHTML = coop
+      ? `<div class="muted small">Predicted shared score</div><div class="big">${fmt0(p.rs)}</div>${line(red)}${bad.length ? `<p class="muted small">Not found: ${bad.map(esc).join(', ')}</p>` : ''}`
+      : `<div class="vs"><div><div class="muted small">Red predicted</div><div class="big red">${fmt0(p.rs)}</div>${line(red)}</div><div style="text-align:right"><div class="muted small">Blue predicted</div><div class="big blue">${fmt0(p.bs)}</div><div style="display:inline-block;text-align:left">${line(blue)}</div></div></div>
+         <div class="probbar"><i style="width:${p.p * 100}%;background:light-dark(#c2264f,#ff7097)"></i><i style="width:${(1 - p.p) * 100}%;background:light-dark(#1d5fd1,#7aa7ff)"></i></div>
+         <div style="display:flex;justify-content:space-between" class="small"><b class="red">Red wins ${pct(p.p)}</b><b class="blue">Blue wins ${pct(1 - p.p)}</b></div>${meetings(red, blue)}${bad.length ? `<p class="muted small">Not found: ${bad.map(esc).join(', ')}</p>` : ''}`;
+  };
+  $('#pform').addEventListener('input', run); $('#pform').addEventListener('submit', (e) => { e.preventDefault(); run(); });
+  view.querySelector('[data-act=pprog]') && view.querySelectorAll('[data-act=pprog]').forEach((b) => b.addEventListener('click', () => { st.prog = b.dataset.v; store.set('pred', st); viewPredict(); }));
+  run();
+}
+
+// ---- Compare
+function viewCompare(seed) {
+  setNav('compare');
+  let list = store.get('cmp', []);
+  if (seed) { const t = D.teams.get(seed); if (t && !list.includes(t.key)) list = [t.key, ...list].slice(0, 4); store.set('cmp', list); }
+  const teams = list.map((k) => D.teamKey.get(k)).filter(Boolean);
+  const metrics = [
+    ['Rating', (t) => stat(t.id).rating, (t, v) => fmt1(v) + ` <span class="muted small">${ratingLabel(t.prog)}</span>`],
+    ['Season rank', (t) => (stat(t.id).rank ? -stat(t.id).rank : null), (t) => (stat(t.id).rank ? `#${stat(t.id).rank} of ${stat(t.id).of}` : '–')],
+    ['Record', (t) => stat(t.id).winPct, (t) => { const s = stat(t.id); return s.games ? `${s.w}-${s.l}-${s.t} <span class="muted small">${pct(s.winPct)}</span>` : '–'; }],
+    ['Season OPR', (t) => stat(t.id).opr, (t, v) => fmt1(v)],
+    ['Latest OPR', (t) => stat(t.id).oprLast, (t, v) => fmt1(v)],
+    ['Avg score', (t) => stat(t.id).avg, (t, v) => fmt1(v)],
+    ['High score', (t) => stat(t.id).high, (t, v) => fmt0(v)],
+    ['Best skills', (t) => stat(t.id).skills || null, (t, v) => fmt0(v)],
+    ['Titles', (t) => stat(t.id).titles.length, (t, v) => v],
+    ['Events', (t) => stat(t.id).events.size, (t, v) => v],
+    ['Your ratings', (t) => { const r = noteOf(t)?.r || {}; const v = Object.values(r); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; }, (t, v) => (v == null ? '–' : `${fmt1(v)} / 5`)],
+  ];
+  view.innerHTML = `
+    <div class="head"><div><h1>Compare teams</h1><div class="sub">Up to four teams side by side. The best value in each row is highlighted.</div></div></div>
+    <form id="cform" class="chips" autocomplete="off"><input id="cadd" type="text" placeholder="Add a team number" style="flex:0 1 220px"><button class="btn">Add</button><span id="cmsg" class="muted small"></span></form>
+    <div class="panel">${teams.length ? `<div class="scroll"><table><thead><tr><th></th>${teams.map((t) => `<th class="n">${teamLink(t.id)} ${tagP(t.prog)} <button class="icon" data-act="crm" data-k="${esc(t.key)}" aria-label="Remove ${esc(t.number)}" style="width:26px;height:26px">✕</button></th>`).join('')}</tr></thead><tbody>
+      ${metrics.map(([l, v, r]) => { const vals = teams.map((t) => v(t)); const best = Math.max(...vals.filter((x) => x != null)); return `<tr><td class="muted">${l}</td>${teams.map((t, i) => `<td class="n" style="${vals[i] != null && vals[i] === best && teams.length > 1 ? 'font-weight:700;color:var(--win)' : ''}">${vals[i] == null ? '–' : r(t, vals[i])}</td>`).join('')}</tr>`; }).join('')}
+      </tbody></table></div>` : '<div class="empty">Add a team number above to start comparing.</div>'}</div>`;
+  $('#cform').addEventListener('submit', (e) => { e.preventDefault(); const t = teamFromInput($('#cadd').value); if (!t) { $('#cmsg').textContent = 'Team not found.'; return; } const l = store.get('cmp', []).filter((k) => k !== t.key); store.set('cmp', [...l, t.key].slice(-4)); viewCompare(); });
+}
+
+// ---- Notes
+function viewNotes() {
+  setNav('notes');
+  const all = Object.entries(notes()).map(([k, n]) => ({ k, n, t: D.teamKey.get(k) })).sort((a, b) => (b.n.updated || '').localeCompare(a.n.updated || ''));
+  view.innerHTML = `
+    <div class="head"><div><h1>My notes</h1><div class="sub">Pinned teams, ratings and notes you've saved in this browser.</div></div></div>
+    <div class="grid2"><div class="panel">${all.length ? table([
+      { h: 'Team', r: (x) => (x.t ? teamLink(x.t.id) : esc(x.n.number)) },
+      { h: '', r: (x) => (x.n.star ? '<span style="color:#e6a700">★</span>' : '') },
+      { h: 'Avg rating', n: 1, r: (x) => { const v = Object.values(x.n.r || {}); return v.length ? fmt1(v.reduce((a, b) => a + b, 0) / v.length) : '–'; } },
+      { h: 'Tags', hide: 1, r: (x) => (x.n.tags || []).map((g) => `<span class="pill">${esc(g)}</span>`).join(' ') },
+      { h: 'Notes', r: (x) => `<span class="small">${esc((x.n.text || '').slice(0, 120))}</span>` },
+    ], all) : '<div class="empty">No notes yet. Open any team and pin it or add notes.</div>'}</div>
+    <div class="panel"><h3>Back up or share</h3><p class="muted small" style="margin:0 0 10px">Copy your notes to move them to another device, or paste notes a teammate sent you. Pasted notes merge with yours.</p>
+      <button class="btn ghost" data-act="ncopy">Copy all notes</button>
+      <textarea id="nimport" placeholder="Paste notes here" style="margin-top:12px;min-height:80px"></textarea>
+      <button class="btn" data-act="nimport" style="margin-top:8px">Import pasted notes</button> <span id="imsg" class="saved"></span></div></div>`;
+}
+
+function notFound(what) { view.innerHTML = `<div class="empty">That ${esc(what)} isn't in this season's data. <a href="#events">Back to events</a></div>`; }
+
+// ------------------------------------------------------------------ routing & actions
+function route() {
+  const h = location.hash.slice(1) || 'home';
+  const [name, a, b] = h.split('-');
+  window.scrollTo(0, 0);
+  matchQ = '';
+  document.body.classList.remove('home');
+  if (name === 'event') return viewEvent(+a, b);
+  if (name === 'team') return viewTeam(+a);
+  if (name === 'rankings') return viewRankings(a);
+  if (name === 'skills') return viewSkills(a);
+  if (name === 'predict') return viewPredict(a ? +a : null);
+  if (name === 'compare') return viewCompare(a ? +a : null);
+  if (name === 'notes') return viewNotes();
+  if (name === 'events') return viewEvents();
+  return viewHome();
+}
+const rerender = () => { const y = window.scrollY, q = matchQ; route(); matchQ = q; window.scrollTo(0, y); };
+
+async function copyText(text, msgEl) {
+  try { await navigator.clipboard.writeText(text); if (msgEl) msgEl.textContent = 'Copied.'; }
+  catch { if (msgEl) msgEl.textContent = 'Copy is blocked here. Select and copy the text below instead.'; const ta = document.createElement('textarea'); ta.value = text; ta.readOnly = true; ta.style.marginTop = '8px'; msgEl?.after(ta); ta.select(); }
+}
+
+document.addEventListener('click', (e) => {
+  const th = e.target.closest('th[data-sort]');
+  if (th) { const tbl = th.closest('table').dataset.tbl; const k = th.dataset.sort; ({ et: () => (UI.etSort = k), fp: () => (UI.fpSort = k), rk: () => ((UI.rkSort = k), (UI.rkPage = 0)) })[tbl]?.(); saveUI(); return rerender(); }
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act, team = b.dataset.team ? D.teams.get(+b.dataset.team) : null;
+  if (act === 'filters') { filtersOpen = true; return b.parentElement.classList.add('open'); }
+  if (act === 'evmore') { evShown += 40; return rerender(); }
+  if (act === 'evtab') { evShown = 40; UI.evTab = b.dataset.v; saveUI(); return rerender(); }
+  if (act === 'evprog') { evShown = 40; UI.evProg = b.dataset.v; saveUI(); return rerender(); }
+  if (act === 'evt') { location.hash = `event-${b.dataset.ev}-${b.dataset.v}`; return; }
+  if (act === 'skpage') { UI.skPage = +b.dataset.v; saveUI(); return rerender(); }
+  if (act === 'grade') { evShown = 40; UI.grade = b.dataset.v; UI.rkPage = 0; UI.skPage = 0; UI.skRegion = ''; saveUI(); return rerender(); }
+  if (act === 'rkpage') { UI.rkPage = +b.dataset.v; saveUI(); return rerender(); }
+  if (act === 'pin') { const pins = pinned(), sku = b.dataset.sku, on = !pins.includes(sku); store.set('pins', on ? [...pins, sku] : pins.filter((x) => x !== sku)); b.setAttribute('aria-pressed', on); if (isHome()) rerender(); return; }
+  if (act === 'star' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; n.star = !n.star; saveNote(team, n); b.setAttribute('aria-pressed', n.star); if (isHome()) rerender(); return; }
+  if (act === 'rate' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; n.r = n.r || {}; n.r[b.dataset.k] = n.r[b.dataset.k] === +b.dataset.v ? undefined : +b.dataset.v; n.text = $('#ntext')?.value ?? n.text; saveNote(team, n); b.parentElement.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', n.r[b.dataset.k] === +x.dataset.v)); $('#nmsg').textContent = 'Saved'; return; }
+  if (act === 'ntag' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; const g = b.dataset.v; n.tags = (n.tags || []).includes(g) ? n.tags.filter((x) => x !== g) : [...(n.tags || []), g]; n.text = $('#ntext')?.value ?? n.text; saveNote(team, n); b.setAttribute('aria-pressed', n.tags.includes(g)); $('#nmsg').textContent = 'Saved'; return; }
+  if (act === 'nsave' && team) { const n = noteOf(team) || { r: {}, tags: [] }; n.text = $('#ntext').value; $('#nmsg').textContent = saveNote(team, n) ? 'Saved' : 'Could not save (browser storage is blocked)'; return; }
+  if (act === 'plmove' || act === 'pldnp' || act === 'plreset') {
+    const ev = +b.dataset.ev, regs = (D.regsE.get(ev) || []).filter((t) => D.teams.has(t));
+    if (act === 'plreset') { store.set('pl.' + ev, { order: [], dnp: [] }); return rerender(); }
+    const pl = store.get('pl.' + ev, { order: [], dnp: [] });
+    const ranked = regs.slice().sort((x, y) => (stat(y).rating ?? -1e9) - (stat(x).rating ?? -1e9)).map((t) => D.teams.get(t).key);
+    const order = pl.order.filter((k) => ranked.includes(k)).concat(ranked.filter((k) => !pl.order.includes(k)));
+    const k = b.dataset.k, i = order.indexOf(k);
+    if (act === 'plmove') { const j = i + +b.dataset.d; if (j >= 0 && j < order.length) [order[i], order[j]] = [order[j], order[i]]; }
+    else pl.dnp = pl.dnp.includes(k) ? pl.dnp.filter((x) => x !== k) : [...pl.dnp, k];
+    store.set('pl.' + ev, { order, dnp: pl.dnp }); return rerender();
+  }
+  if (act === 'plcopy') {
+    const ev = +b.dataset.ev, pl = store.get('pl.' + ev, { order: [], dnp: [] });
+    const items = [...document.querySelectorAll('.pli')].map((el, i) => `${el.classList.contains('dnp') ? 'x' : i + 1}. ${el.querySelector('.tm').textContent}`);
+    return copyText(`${D.events.get(ev).name} picklist\n${items.join('\n')}`, $('#plmsg'));
+  }
+  if (act === 'crm') { store.set('cmp', store.get('cmp', []).filter((k) => k !== b.dataset.k)); return viewCompare(); }
+  if (act === 'ncopy') return copyText(JSON.stringify({ recfScoutNotes: 1, notes: notes() }), $('#imsg'));
+  if (act === 'nimport') {
+    try { const v = JSON.parse($('#nimport').value); const inc = v.notes || v; const all = notes(); let c = 0; for (const [k, n] of Object.entries(inc)) if (n && typeof n === 'object' && /^[A-Z]{3}\|[A-Z0-9]+$/i.test(k)) { all[k] = { ...(all[k] || {}), ...n, text: [all[k]?.text, n.text].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join('\n') }; c++; } store.set('notes', all); $('#imsg').textContent = `Imported ${c} teams.`; setTimeout(rerender, 600); }
+    catch { $('#imsg').textContent = 'That doesn\'t look like copied notes.'; }
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'evType') { evShown = 40; UI.evType = e.target.value; saveUI(); rerender(); }
+  if (e.target.id === 'evProg') { evShown = 40; UI.evProg = e.target.value; saveUI(); rerender(); }
+  if (e.target.id === 'grade') { evShown = 40; UI.grade = e.target.value; UI.rkPage = 0; UI.skPage = 0; UI.skRegion = ''; saveUI(); rerender(); }
+  if (e.target.id === 'evRegion') { evShown = 40; UI.evRegion = e.target.value; saveUI(); rerender(); }
+  if (e.target.id === 'skRegion') { UI.skRegion = e.target.value; UI.skPage = 0; saveUI(); rerender(); }
+  if (e.target.id === 'rkRegion') { UI.rkRegion = e.target.value; UI.rkPage = 0; saveUI(); rerender(); }
+});
+let qTimer;
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'mq') { matchQ = e.target.value; return renderMatches(+e.target.dataset.ev); }
+  if (e.target.id === 'rkQ' || e.target.id === 'skQ') {
+    clearTimeout(qTimer); const id = e.target.id, v = e.target.value;
+    qTimer = setTimeout(() => { if (id === 'skQ') { UI.skQ = v; UI.skPage = 0; } else { UI.rkQ = v; UI.rkPage = 0; } saveUI(); rerender(); const el = $('#' + id); if (el) { el.focus(); el.setSelectionRange(v.length, v.length); } }, 250);
+  }
+});
+
+// Search: used by the top bar and the home page
+function bindSearch(input) {
+  const box = input.parentElement.querySelector('.sres');
+  const close = () => { box.hidden = true; input.value = ''; };
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q || !D) { box.hidden = true; return; }
+    const teams = [...D.teams.values()].filter((t) => t.number.toLowerCase().startsWith(q) || (q.length > 2 && (t.name || '').toLowerCase().includes(q))).sort((a, b) => (stat(b.id).games || 0) - (stat(a.id).games || 0)).slice(0, 7);
+    const evs = q.length > 2 ? [...D.events.values()].filter((e) => `${e.name} ${e.city}`.toLowerCase().includes(q)).slice(0, 5) : [];
+    box.innerHTML = teams.map((t) => `<a href="#team-${t.id}">${tagP(t.prog)} <b>${esc(t.number)}</b> <small>${esc(t.name || '')} · ${esc(place(t))}</small></a>`).join('') + evs.map((e) => `<a href="#event-${e.id}">${tagP(e.prog)} <span>${esc(e.name)}</span> <small>${esc(fmtDate(e.start))}</small></a>`).join('') || '<a>No matches</a>';
+    box.hidden = false;
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { const a = box.querySelector('a[href]'); if (a) { location.hash = a.getAttribute('href'); close(); input.blur(); } }
+    if (e.key === 'Escape') { box.hidden = true; input.blur(); }
+  });
+  box.addEventListener('click', (e) => { if (e.target.closest('a[href]')) close(); });
+}
+bindSearch($('#gsearch'));
+document.addEventListener('click', (e) => { if (!e.target.closest('.search')) document.querySelectorAll('.sres').forEach((b) => (b.hidden = true)); });
+
+// Dark by default, with a light switch
+const setTheme = (t) => { document.documentElement.dataset.theme = t; $('#theme').textContent = t === 'dark' ? 'Light' : 'Dark'; };
+setTheme(store.get('theme', 'dark'));
+$('#theme').addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(t); store.set('theme', t); });
+
+window.addEventListener('hashchange', route);
+
+// Offline support needs https or localhost; elsewhere the app just runs online.
+let newData = false;
+function netNotice() {
+  const bar = $('#net');
+  bar.hidden = navigator.onLine && !newData;
+  bar.innerHTML = !navigator.onLine ? 'No connection. Showing saved results.' : 'Newer results are ready. <button type="button" id="reload">Reload</button>';
+  $('#reload')?.addEventListener('click', () => location.reload());
+}
+window.addEventListener('online', netNotice);
+window.addEventListener('offline', netNotice);
+netNotice();
+if (navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'new-data') { newData = true; netNotice(); } });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+load().then(() => { seasonStats(); route(); }).catch((err) => { view.innerHTML = `<div class="empty">Couldn't load season data: ${esc(err.message)}<br><button class="btn" type="button" onclick="location.reload()">Try again</button></div>`; });
+}
