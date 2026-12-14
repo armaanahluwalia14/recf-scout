@@ -217,7 +217,9 @@ async function load() {
   const cmp = (a, b) => { const x = order(a), y = order(b); for (let i = 0; i < 4; i++) { if (x[i] < y[i]) return -1; if (x[i] > y[i]) return 1; } return 0; };
   for (const list of byEvent.values()) list.sort(cmp);
   for (const list of byTeam.values()) list.sort(cmp);
-  D = { raw, events, teams, teamKey, matches, byEvent, byTeam, regsE, regsT, rankE, skillE, skillT, cmp, generated: raw.generated_at };
+  const awards = new Map();
+  for (const [ev, title, ids] of raw.awards || []) push(awards, ev, { title, teams: ids });
+  D = { raw, events, teams, teamKey, matches, byEvent, byTeam, regsE, regsT, rankE, skillE, skillT, cmp, awards, info: raw.info || {}, generated: raw.generated_at };
   $('.site-note').textContent = `Unofficial scouting app. Not affiliated with RECF. Results updated ${fmtDate(raw.generated_at.slice(0, 10), { month: 'short', day: 'numeric', year: 'numeric' })}.`;
 }
 
@@ -491,19 +493,32 @@ function viewHome() {
     return `<div class="pin"><div><a class="pinname" href="#event-${e.id}">${esc(e.name)}</a>
       <div class="muted small">${tagP(e.prog)} ${esc([fmtDate(e.start), place(e), n ? count(n, 'team') : ''].filter(Boolean).join(' · '))}</div></div>${pinBtn(e)}</div>`;
   };
+  const all = [...D.events.values()].filter((e) => !cancelled(e) && e.start >= TODAY && (D.regsE.get(e.id) || []).length)
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : D.regsE.get(b.id).length - D.regsE.get(a.id).length));
+  const sets = { today: ['Today', all.filter((e) => e.start === TODAY)], week: ['This week', week], signature: ['Signature', all.filter((e) => /signature/i.test(e.qual || ''))], all: ['All', all] };
+  const on = sets[UI.homeTab] ? UI.homeTab : week.length ? 'week' : 'all';
+  const recent = store.get('recent', []).map(([kind, key]) => {
+    if (kind === 'team') { const t = D.teamKey.get(key); return t ? `<a class="pin" href="#team-${t.id}"><span><b class="tm">${esc(t.number)}</b> ${esc(t.name || '')}</span>${tagP(t.prog)}</a>` : ''; }
+    const e = [...D.events.values()].find((x) => x.sku === key);
+    return e ? `<a class="pin" href="#event-${e.id}"><span>${esc(e.name)}</span>${tagP(e.prog)}</a>` : '';
+  }).join('');
+  const user = window.scoutAccount?.user();
   view.innerHTML = `
-    <section class="hero"><h1>Home</h1>
-      <div class="search"><input id="hsearch" type="search" placeholder="Search teams or events" autocomplete="off" aria-label="Search teams and events"><div class="sres" hidden></div></div></section>
-    <p class="phoneonly"><a class="btn ghost" href="#compare">Compare teams</a> <a class="btn ghost" href="#notes">My notes</a></p>
+    <section class="welcome">
+      <a class="small muted" href="#account">${user ? `Signed in as ${esc(user)}` : 'Sign in to keep your pins'}</a>
+      <h1>${user ? `Ready to scout, ${esc(user)}` : 'Ready to scout'}</h1>
+      <div class="search"><input id="hsearch" type="search" placeholder="Search teams or events" autocomplete="off" aria-label="Search teams and events"><div class="sres" hidden></div></div>
+      <div class="seg big-seg"><a href="#events">Events</a><a href="#teams">Teams</a></div>
+    </section>
     ${D.events.has(watched()?.ev) ? queueBox(watched().ev) : ''}
-    <p class="acct small"><a href="#account">${window.scoutAccount?.user() ? `Signed in as ${esc(window.scoutAccount.user())}` : 'Sign in to keep your pins on every device'}</a></p>
-    ${teams.length || events.length ? '' : '<p class="intro">Scouting for RECF robotics: team stats, match schedules, predictions and alerts when it is time to queue. Start by searching for your team or school.</p>'}
-    <div class="grid2 even">
-      <div class="panel"><h3>Pinned teams</h3>${teams.map(teamRow).join('') || '<p class="muted small">Search for a team, open it and tap ★ to pin it here.</p>'}</div>
-      <div class="panel"><h3>Pinned events</h3>${events.map(eventRow).join('') || '<p class="muted small">Open an event and tap ★ to pin it here. <a href="#events">Browse events</a></p>'}</div>
-      <div class="panel"><h3>This week</h3>${week.map(eventRow).join('') || '<p class="muted small">Nothing in the next seven days.</p>'}<p class="small" style="margin:10px 0 0"><a href="#events">All events</a></p></div>
-      ${leaderboard('ACH')}
+    <div class="homecol">
+      ${recent ? `<details class="panel" ${UI.recentOpen ? 'open' : ''} id="recent"><summary><b>Recent</b></summary>${recent}</details>` : ''}
+      <div class="panel"><h3>Favorites</h3>${teams.map(teamRow).join('')}${events.map(eventRow).join('') || (teams.length ? '' : '<p class="muted small">★ Star a team or event to pin it here.</p>')}</div>
+      <div class="panel"><h3>World skills rankings</h3>${['ACH', 'ENG', 'ADC'].map((p) => { const r = skillsBoard(p, '')[0]; return r ? `<div class="lead"><i>${tagP(p)}</i><div>${teamLink(r.t.id)}</div><b>${r.tot}</b></div>` : ''; }).join('')}<a class="btn ghost more" href="#skills" style="text-decoration:none">View leaderboards</a></div>
+      <div class="panel"><h3>Upcoming</h3><div class="chips">${Object.entries(sets).map(([k, [l]]) => `<button class="chip" data-act="hometab" data-v="${k}" aria-pressed="${k === on}">${l}</button>`).join('')}</div>
+        ${sets[on][1].slice(0, 8).map(eventRow).join('') || '<p class="muted small">Nothing here right now.</p>'}<a class="btn ghost more" href="#events" style="text-decoration:none">All events</a></div>
     </div>`;
+  $('#recent')?.addEventListener('toggle', (e) => { UI.recentOpen = e.target.open; saveUI(); });
   bindSearch($('#hsearch'));
 }
 const isHome = () => (location.hash.slice(1) || 'home') === 'home';
@@ -572,7 +587,7 @@ function viewEvent(id, tab) {
   const upcoming = !e.played;
   const hasSched = (D.byEvent.get(id) || []).some((m) => m.round !== 1 && (m.red.length || m.blue.length));
   tab = tab || (hasSched ? 'matches' : upcoming ? 'preview' : 'teams');
-  const tabs = [hasSched && ['matches', 'Matches'], !upcoming && ['rankings', 'Rankings'], upcoming && ['preview', 'Signed-up teams'], (upcoming || D.skillE.has(id)) && ['skills', 'Skills'], !upcoming && ['teams', 'Teams'], !upcoming && ['preview', 'Season form'], ['picklist', 'Picklist']].filter(Boolean);
+  const tabs = [['info', 'Info'], hasSched && ['matches', 'Matches'], !upcoming && ['rankings', 'Rankings'], upcoming && ['preview', 'Signed-up teams'], (upcoming || D.skillE.has(id)) && ['skills', 'Skills'], !upcoming && ['teams', 'Teams'], !upcoming && ['preview', 'Season form'], D.awards.has(id) && ['awards', 'Awards'], ['picklist', 'Picklist']].filter(Boolean);
   const champs = upcoming ? [] : champions(id);
   const grade = gradeSwitch(regs);
   evGrade = grade.on;
@@ -584,7 +599,9 @@ function viewEvent(id, tab) {
     ${['teams', 'rankings', 'skills', 'preview'].includes(tab) ? `<div class="chips">${grade.html}</div>` : ''}
     <div id="evbody"></div>`;
   const body = $('#evbody');
-  if (tab === 'teams') body.innerHTML = eventTeams(id);
+  if (tab === 'info') body.innerHTML = window.scoutMore.info(id, kit);
+  else if (tab === 'awards') body.innerHTML = window.scoutMore.awards(id, kit);
+  else if (tab === 'teams') body.innerHTML = eventTeams(id);
   else if (tab === 'rankings') body.innerHTML = eventRankings(id);
   else if (tab === 'matches') { body.innerHTML = eventMatches(id); renderMatches(id); }
   else if (tab === 'skills') body.innerHTML = upcoming ? signupSkills(id, regs.filter(gradeKeep)) : eventSkills(id);
@@ -639,7 +656,8 @@ function matchTable(ms, me) {
       score = `<span class="box r est">${fmt0(est.rs)}</span><span class="box b est">${fmt0(est.bs)}</span>`;
       pick = chance(est.p);
     } else score = '–';
-    return `<tr><td><b class="mn">${esc(matchName(m))}</b></td><td class="hide-s muted">${esc(clock(m))}</td><td class="al red" ${solo ? 'colspan="1"' : ''}>${side(m.red)}</td><td class="sc">${score}</td>${coop ? '' : `<td class="al blue">${side(m.blue)}</td><td class="n pick">${pick}</td>`}</tr>`;
+    const watch = m.time && m.scored && m.round !== 1 ? `<a class="watch" href="#jumper-${m.ev}-${(D.byEvent.get(m.ev) || []).filter((x) => x.round !== 1 && (x.red.length || x.blue.length)).indexOf(m)}" aria-label="Watch ${esc(matchName(m))}">▶</a>` : '';
+    return `<tr><td><b class="mn">${esc(matchName(m))}</b>${watch}</td><td class="hide-s muted">${esc(clock(m))}</td><td class="al red" ${solo ? 'colspan="1"' : ''}>${side(m.red)}</td><td class="sc">${score}</td>${coop ? '' : `<td class="al blue">${side(m.blue)}</td><td class="n pick">${pick}</td>`}</tr>`;
   }).join('');
   return `<div class="scroll"><table class="mt"><thead><tr><th>Match</th><th class="hide-s">Time</th><th>${coop ? 'Partners' : 'Red'}</th><th class="sc">Score</th>${coop ? '' : '<th>Blue</th><th class="n">Pick</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -717,6 +735,7 @@ function viewSkills(prog) {
   const rows = all.filter((r) => (!UI.skRegion || r.t.region === UI.skRegion) && (!q || `${r.t.number} ${r.t.name} ${r.t.org}`.toLowerCase().includes(q)));
   const page = Math.min(UI.skPage || 0, Math.max(0, Math.ceil(rows.length / 100) - 1));
   view.innerHTML = `
+    <div class="seg boards"><a href="#rankings">Ratings</a><a href="#skills" aria-current="page">Skills</a></div>
     <div class="head"><div><h1>World skills rankings</h1><div class="sub">Best score from one event. Not an official RECF list.</div></div></div>
     <div class="tabs">${['ACH', 'ENG', 'ADC', 'PRO'].map((p) => `<a href="#skills-${p}" aria-selected="${p === prog}">${esc(PROG[p])}</a>`).join('')}</div>
     <div class="chips">${grade.html}
@@ -913,6 +932,7 @@ function viewRankings(prog) {
   const sorted = sortTable(rows, cols, key);
   const page = Math.min(UI.rkPage || 0, Math.max(0, Math.ceil(sorted.length / 100) - 1));
   view.innerHTML = `
+    <div class="seg boards"><a href="#rankings" aria-current="page">Ratings</a><a href="#skills">Skills</a></div>
     <div class="head"><div><h1>${esc(PROG[prog])} rankings</h1><div class="sub">${coop ? 'Ranked by OPR: points a team adds per match.' : 'Ranked by TrueSkill, from match wins and losses.'}</div></div></div>
     ${HELP}
     <div class="tabs">${['ACH', 'ENG', 'ADC', 'PRO', 'INS'].map((p) => `<a href="#rankings-${p}" aria-selected="${p === prog}">${esc(PROG[p])}</a>`).join('')}</div>
@@ -1028,6 +1048,9 @@ function route() {
   window.scrollTo(0, 0);
   matchQ = '';
   document.body.classList.remove('home');
+  const seen = name === 'team' ? D.teams.get(+a)?.key : name === 'event' ? D.events.get(+a)?.sku : null;
+  if (seen) store.set('recent', [[name, seen], ...store.get('recent', []).filter((x) => x[1] !== seen)].slice(0, 6));
+  if (window.scoutMore.pages[name]) return window.scoutMore.pages[name](a, b, kit);
   if (name === 'event') return viewEvent(+a, b);
   if (name === 'team') return viewTeam(+a);
   if (name === 'rankings') return viewRankings(a);
@@ -1039,6 +1062,9 @@ function route() {
   if (name === 'events') return viewEvents();
   return viewHome();
 }
+// What the pages in more.js may use.
+const kit = { $, esc, view, store, setNav, stat, seasonStats, skillsBoard, teamLink, tagP, place, fmtDate, fmt1, fmt0, matchName, clock, ratingLabel, PROG, get D() { return D; } };
+
 const rerender = () => { const y = window.scrollY, q = matchQ; route(); matchQ = q; window.scrollTo(0, y); };
 
 async function copyText(text, msgEl) {
@@ -1052,6 +1078,7 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act, team = b.dataset.team ? D.teams.get(+b.dataset.team) : null;
   if (act === 'filters') { filtersOpen = true; return b.parentElement.classList.add('open'); }
+  if (act === 'hometab') { UI.homeTab = b.dataset.v; saveUI(); return rerender(); }
   if (act === 'evmore') { evShown += 40; return rerender(); }
   if (act === 'evtab') { evShown = 40; UI.evTab = b.dataset.v; saveUI(); return rerender(); }
   if (act === 'evprog') { evShown = 40; UI.evProg = b.dataset.v; saveUI(); return rerender(); }
@@ -1141,10 +1168,22 @@ function bindSearch(input) {
 bindSearch($('#gsearch'));
 document.addEventListener('click', (e) => { if (!e.target.closest('.search')) document.querySelectorAll('.sres').forEach((b) => (b.hidden = true)); });
 
-// Dark by default, with a light switch
-const setTheme = (t) => { document.documentElement.dataset.theme = t; $('#theme').textContent = t === 'dark' ? 'Light' : 'Dark'; };
+// Dark by default; light or the device setting from the menu.
+const setTheme = (t) => {
+  if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  document.querySelectorAll('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.themeSet === t));
+};
 setTheme(store.get('theme', 'dark'));
-$('#theme').addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(t); store.set('theme', t); });
+const drawer = (open) => { $('#drawer').hidden = !open; $('#menubtn').setAttribute('aria-expanded', open); };
+$('#menubtn').addEventListener('click', () => drawer(true));
+$('#drawer').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-theme-set]');
+  if (t) { setTheme(t.dataset.themeSet); store.set('theme', t.dataset.themeSet); return; }
+  if (e.target === $('#drawer') || e.target.closest('a, .close')) drawer(false);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') drawer(false); });
+$('#searchbtn').addEventListener('click', () => { const open = document.body.classList.toggle('searching'); if (open) $('#gsearch').focus(); });
+window.addEventListener('hashchange', () => { document.body.classList.remove('searching'); drawer(false); });
 
 history.scrollRestoration = 'manual';
 history.replaceState({ seen: true }, '');
@@ -1169,7 +1208,7 @@ document.addEventListener('submit', (e) => {
   );
 });
 // Redraw when another device's changes arrive, unless someone is typing.
-window.scoutAccount?.onChange(() => { if (D && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) rerender(); });
+window.scoutAccount?.onChange(() => { if (D && !/^#(jumper|tools)/.test(location.hash) && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) rerender(); });
 
 // Offline support needs https or localhost; elsewhere the app just runs online.
 let newData = false;

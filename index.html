@@ -7,41 +7,56 @@
 <meta name="claude:search" content="A scouting app for RECF robotics competitions (Achieve, Engage, Aerial Drone). Look up any team's record, ratings, OPR, skills and titles, read match schedules with predicted scores, see skills rankings, compare teams, and keep your own scouting notes and alliance picklist. Looks like a plain dark match sheet with red and blue alliance columns, a skills leaderboard table and a text tab bar on phones.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M0 0H18L0 18Z' fill='%23e5484d'/%3E%3Cpath d='M20 2V20H2Z' fill='%233b82f6'/%3E%3C/svg%3E">
-<meta name="theme-color" content="#111214">
+<meta name="theme-color" content="#08090a">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Scout">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="nav">
   <div class="navin">
+    <button class="ibtn" id="menubtn" type="button" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.500h16M4 12h16M4 17.500h16"/></svg></button>
     <a class="brand" href="#home">
       <!-- the two alliances, split corner to corner -->
       <svg viewBox="0 0 20 20" aria-hidden="true"><path class="lr" d="M0 0H18L0 18Z"/><path class="lb" d="M20 2V20H2Z"/></svg>
       RECF Scout
     </a>
     <nav class="links" aria-label="Sections">
-      <a href="#home" data-nav="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M10 21v-6h4v6"/></svg><span>Home</span></a>
-      <a href="#events" data-nav="events"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M3.5 10h17M8 2.5v5M16 2.5v5"/></svg><span>Events</span></a>
-      <a href="#rankings" data-nav="rankings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H4.5v1A3.5 3.5 0 0 0 8 10.5M16 6h3.5v1a3.5 3.5 0 0 1-3.5 3.5M12 13v4M8 21h8M9.5 21l.5-4h4l.5 4"/></svg><span>Rankings</span></a>
-      <a href="#skills" data-nav="skills"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M12 2.5V6M18 6.5l1.5-1.5"/></svg><span>Skills</span></a>
-      <a href="#predict" data-nav="predict"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/></svg><span>Predict</span></a>
-      <a href="#compare" data-nav="compare">Compare</a>
-      <a href="#notes" data-nav="notes">Notes</a>
-      <a href="#account" data-nav="account">Account</a>
+      <a href="#home" data-nav="home" class="" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M10 21v-6h4v6"/></svg><span>Home</span></a>
+      <a href="#events" data-nav="events" class="" aria-label="Events"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M3.5 10h17M8 2.5v5M16 2.5v5"/></svg><span>Events</span></a>
+      <a href="#teams" data-nav="teams" class="" aria-label="Teams"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5c2.3.7 3.7 2.600 3.7 5.5"/></svg><span>Teams</span></a>
+      <a href="#rankings" data-nav="rankings" class="" aria-label="Leaderboards"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H4.5v1A3.5 3.5 0 0 0 8 10.5M16 6h3.5v1a3.5 3.5 0 0 1-3.5 3.5M12 13v4M8 21h8M9.5 21l.5-4h4l.5 4"/></svg><span>Leaderboards</span></a>
+      <a href="#insights" data-nav="insights" class="" aria-label="Insights"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg><span>Insights</span></a>
     </nav>
     <div class="search">
       <input id="gsearch" type="search" placeholder="Search" autocomplete="off" aria-label="Search teams and events">
       <div class="sres" hidden></div>
     </div>
-    <button class="theme" id="theme" type="button">Light</button>
+    <button class="ibtn" id="searchbtn" type="button" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <a class="ibtn" href="#account" data-nav="account" aria-label="Account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.500 21c0-4.500 3.400-7 7.500-7s7.500 2.500 7.500 7"/></svg></a>
   </div>
 </header>
+<div id="drawer" class="drawer" hidden>
+  <div class="sheet" role="dialog" aria-label="Menu">
+    <div class="sheethead"><b>Menu</b><button type="button" class="ibtn close" aria-label="Close menu">✕</button></div>
+    <a href="#home" data-nav="home" class="" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M10 21v-6h4v6"/></svg><span>Home</span></a>
+    <a href="#events" data-nav="events" class="" aria-label="Events"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M3.5 10h17M8 2.5v5M16 2.5v5"/></svg><span>Events</span></a>
+    <a href="#teams" data-nav="teams" class="" aria-label="Teams"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5c2.3.7 3.7 2.600 3.7 5.5"/></svg><span>Teams</span></a>
+    <a href="#rankings" data-nav="rankings" class="" aria-label="Leaderboards"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H4.5v1A3.5 3.5 0 0 0 8 10.5M16 6h3.5v1a3.5 3.5 0 0 1-3.5 3.5M12 13v4M8 21h8M9.5 21l.5-4h4l.5 4"/></svg><span>Leaderboards</span></a>
+    <a href="#insights" data-nav="insights" class="" aria-label="Insights"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg><span>Insights</span></a>
+    <a href="#jumper" data-nav="jumper" class="" aria-label="Jumper"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="m8 3 4 4 4-4M10.5 11v5l4-2.5z"/></svg><span>Jumper</span></a>
+    <a href="#predict" data-nav="predict" class="" aria-label="Match predictor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2.5 4.500 14H11l-1 7.500L19.500 10H13z"/></svg><span>Match predictor</span></a>
+    <a href="#tools" data-nav="tools" class="" aria-label="Tools"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.500"/><path d="M12 13.500V9.500M9.500 2.500h5M12 2.500V6"/></svg><span>Tools</span></a>
+    <a href="#compare" data-nav="compare" class="" aria-label="Compare teams"><span>Compare teams</span></a>
+    <a href="#notes" data-nav="notes" class="" aria-label="My notes"><span>My notes</span></a>
+    <div class="seg themes"><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button><button type="button" data-theme-set="system">System</button></div>
+  </div>
+</div>
 <div id="net" class="net" role="status" hidden></div>
 <div id="alert" class="alert" role="alert" hidden></div>
 <main id="view" class="band">
@@ -52,6 +67,7 @@
 </main>
 <p class="site-note">Unofficial scouting app. Not affiliated with RECF.</p>
 <script src="account.js"></script>
+<script src="more.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
