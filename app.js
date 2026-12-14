@@ -16,7 +16,7 @@ const PROG = { ACH: 'Achieve', ENG: 'Engage', ADC: 'Aerial Drone', PRO: 'ADC Pro
 const ROUND = { 1: 'P', 2: 'Q', 3: 'QF', 4: 'SF', 5: 'F', 6: 'R16', 15: 'Top', 16: 'RR' };
 const store = {
   get(k, d) { try { const v = localStorage.getItem('scout.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('scout.' + k, JSON.stringify(v)); return true; } catch { return false; } },
+  set(k, v) { try { localStorage.setItem('scout.' + k, JSON.stringify(v)); if (k === 'notes' || k === 'pins') window.scoutAccount?.queue(); return true; } catch { return false; } },
 };
 
 // ------------------------------------------------------------------ queue alerts
@@ -482,6 +482,7 @@ function viewHome() {
       <div class="search"><input id="hsearch" type="search" placeholder="Search teams or events" autocomplete="off" aria-label="Search teams and events"><div class="sres" hidden></div></div></section>
     <p class="phoneonly"><a class="btn ghost" href="#compare">Compare teams</a> <a class="btn ghost" href="#notes">My notes</a></p>
     ${D.events.has(watched()?.ev) ? queueBox(watched().ev) : ''}
+    <p class="acct small"><a href="#account">${window.scoutAccount?.user() ? `Signed in as ${esc(window.scoutAccount.user())}` : 'Sign in to keep your pins on every device'}</a></p>
     <div class="grid2 even">
       <div class="panel"><h3>Pinned teams</h3>${teams.map(teamRow).join('') || '<p class="muted small">Search for a team, open it and tap ★ to pin it here.</p>'}</div>
       <div class="panel"><h3>Pinned events</h3>${events.map(eventRow).join('') || '<p class="muted small">Open an event and tap ★ to pin it here. <a href="#events">Browse events</a></p>'}</div>
@@ -489,6 +490,27 @@ function viewHome() {
   bindSearch($('#hsearch'));
 }
 const isHome = () => (location.hash.slice(1) || 'home') === 'home';
+function viewAccount() {
+  setNav('account');
+  const user = window.scoutAccount?.user();
+  const s = window.scoutAccount?.state();
+  view.innerHTML = user ? `
+    <div class="head"><div><h1>Account</h1><div class="sub"><span>Signed in as <b>${esc(user)}</b>. Pins and notes follow this account.</span></div></div></div>
+    <div class="panel acctbox">
+      <p class="muted small" id="amsg">${esc(s.error || (s.at ? `Saved ${s.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : 'Not saved yet.'))}</p>
+      <div class="qrow"><button type="button" class="btn" data-act="async">Save now</button><button type="button" class="btn ghost" data-act="asignout">Sign out</button></div>
+      <p class="muted small" style="margin-top:16px">Signing out removes pins and notes from this device. They stay in your account.</p>
+      <button type="button" class="btn ghost loss" data-act="adelete">Delete account</button>
+    </div>` : `
+    <div class="head"><div><h1>Sign in</h1><div class="sub">Keep your pins and notes on every device. The app works without an account.</div></div></div>
+    <form class="panel acctbox" id="aform">
+      <label>Username<input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="20"></label>
+      <label>Password<input type="password" name="password" autocomplete="current-password" required minlength="8" maxlength="72"></label>
+      <div class="qrow"><button class="btn" type="submit" name="do" value="in">Sign in</button><button class="btn ghost" type="submit" name="do" value="new">Create account</button></div>
+      <p class="loss small" id="amsg"></p>
+      <p class="muted small">Don't use your real name. There is no password reset, so save your password. This stores your username, a scrambled copy of your password, your pins and your notes. Whoever runs this app can read stored notes.</p>
+    </form>`;
+}
 function viewEvents() {
   setNav('events');
   document.body.classList.add('home');
@@ -993,6 +1015,7 @@ function route() {
   if (name === 'predict') return viewPredict(a ? +a : null);
   if (name === 'compare') return viewCompare(a ? +a : null);
   if (name === 'notes') return viewNotes();
+  if (name === 'account') return viewAccount();
   if (name === 'events') return viewEvents();
   return viewHome();
 }
@@ -1016,6 +1039,13 @@ document.addEventListener('click', (e) => {
   if (act === 'skpage') { UI.skPage = +b.dataset.v; saveUI(); return rerender(); }
   if (act === 'grade') { evShown = 40; UI.grade = b.dataset.v; UI.rkPage = 0; UI.skPage = 0; UI.skRegion = ''; saveUI(); return rerender(); }
   if (act === 'rkpage') { UI.rkPage = +b.dataset.v; saveUI(); return rerender(); }
+  if (act === 'async') { b.disabled = true; return window.scoutAccount.sync().then(rerender); }
+  if (act === 'asignout') { b.disabled = true; return window.scoutAccount.signOut().then(rerender, (err) => { b.disabled = false; $('#amsg').textContent = err.message; }); }
+  if (act === 'adelete') {
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tap again to delete your account'; return; }
+    b.disabled = true;
+    return window.scoutAccount.remove().then(rerender, () => { b.disabled = false; $('#amsg').textContent = 'Could not delete it. Check your connection.'; });
+  }
   if (act === 'qon') {
     const ev = +b.dataset.ev, e = D.events.get(ev), num = $('#qteam').value.trim().toUpperCase();
     const t = D.teamKey.get(`${e.prog}|${num}`);
@@ -1024,7 +1054,7 @@ document.addEventListener('click', (e) => {
   }
   if (act === 'qoff') { store.set('watch', null); qStatus = null; $('#alert').hidden = true; runQueue(); return drawQueue(); }
   if (act === 'qtest') { unlockAlerts(); return queueAlert('Go queue: test', 'This is what the alert looks and sounds like.'); }
-  if (act === 'pin') { const pins = pinned(), sku = b.dataset.sku, on = !pins.includes(sku); store.set('pins', on ? [...pins, sku] : pins.filter((x) => x !== sku)); b.setAttribute('aria-pressed', on); if (isHome()) rerender(); return; }
+  if (act === 'pin') { const pins = pinned(), sku = b.dataset.sku, on = !pins.includes(sku); store.set('pinlog', { ...store.get('pinlog', {}), [sku]: { on, at: Date.now() } }); store.set('pins', on ? [...pins, sku] : pins.filter((x) => x !== sku)); b.setAttribute('aria-pressed', on); if (isHome()) rerender(); return; }
   if (act === 'star' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; n.star = !n.star; saveNote(team, n); b.setAttribute('aria-pressed', n.star); if (isHome()) rerender(); return; }
   if (act === 'rate' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; n.r = n.r || {}; n.r[b.dataset.k] = n.r[b.dataset.k] === +b.dataset.v ? undefined : +b.dataset.v; n.text = $('#ntext')?.value ?? n.text; saveNote(team, n); b.parentElement.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', n.r[b.dataset.k] === +x.dataset.v)); $('#nmsg').textContent = 'Saved'; return; }
   if (act === 'ntag' && team) { const n = noteOf(team) || { r: {}, tags: [], text: '' }; const g = b.dataset.v; n.tags = (n.tags || []).includes(g) ? n.tags.filter((x) => x !== g) : [...(n.tags || []), g]; n.text = $('#ntext')?.value ?? n.text; saveNote(team, n); b.setAttribute('aria-pressed', n.tags.includes(g)); $('#nmsg').textContent = 'Saved'; return; }
@@ -1096,6 +1126,20 @@ setTheme(store.get('theme', 'dark'));
 $('#theme').addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(t); store.set('theme', t); });
 
 window.addEventListener('hashchange', route);
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'aform') return;
+  e.preventDefault();
+  const f = e.target, make = e.submitter?.value === 'new';
+  const buttons = f.querySelectorAll('button');
+  buttons.forEach((x) => (x.disabled = true));
+  $('#amsg').textContent = '';
+  window.scoutAccount[make ? 'create' : 'signIn'](f.username.value, f.password.value).then(
+    () => { location.hash = 'home'; },
+    (err) => { buttons.forEach((x) => (x.disabled = false)); $('#amsg').textContent = err.message; },
+  );
+});
+// Redraw when another device's changes arrive, unless someone is typing.
+window.scoutAccount?.onChange(() => { if (D && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) rerender(); });
 
 // Offline support needs https or localhost; elsewhere the app just runs online.
 let newData = false;
@@ -1113,5 +1157,5 @@ if (navigator.serviceWorker) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-load().then(() => { seasonStats(); route(); runQueue(); }).catch((err) => { view.innerHTML = `<div class="empty">Couldn't load season data: ${esc(err.message)}<br><button class="btn" type="button" onclick="location.reload()">Try again</button></div>`; });
+load().then(() => { seasonStats(); route(); runQueue(); window.scoutAccount?.sync(); }).catch((err) => { view.innerHTML = `<div class="empty">Couldn't load season data: ${esc(err.message)}<br><button class="btn" type="button" onclick="location.reload()">Try again</button></div>`; });
 }

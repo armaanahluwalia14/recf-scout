@@ -84,7 +84,7 @@ body.home .navin .search{visibility:hidden}
 .nav{padding-top:env(safe-area-inset-top,0px)}
 @media(max-width:760px){
   input,select,textarea{font-size:16px!important}
-  .links a[data-nav=compare],.links a[data-nav=notes]{display:none}
+  .links a[data-nav=compare],.links a[data-nav=notes],.links a[data-nav=account]{display:none}
   .phoneonly{display:flex;gap:8px;margin:0 0 14px}
   .phoneonly a{flex:1;text-align:center;text-decoration:none}
 }
@@ -104,6 +104,12 @@ body.home .navin .search{visibility:hidden}
 .alert[hidden]{display:none}
 .alert b{font-size:22px;line-height:1.2}
 .alert .btn{background:#111214;border-color:#111214;color:#fff;cursor:pointer}
+
+.acct{margin:0 0 12px}
+.acctbox{max-width:420px}
+.acctbox label{display:block;font-weight:600;margin-bottom:10px}
+.acctbox input{display:block;width:100%;margin-top:4px}
+.btn.loss{color:var(--loss)}
 
 /* cards & headings */
 .panel{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:16px}
