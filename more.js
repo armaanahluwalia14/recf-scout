@@ -109,6 +109,7 @@ function jumper(evArg, matchArg, k) {
     k.$('#jsources').innerHTML = `<div class="panel">
       <h3>Streams</h3>
       ${links.map(row).join('') || '<p class="muted small">This event has no stream listed. Paste a YouTube link below.</p>'}
+      <p class="small muted" style="margin:10px 0 0">Not listed? <a href="https://www.youtube.com/results?search_query=${encodeURIComponent(e.name + " live")}&sp=EgJAAQ%253D%253D" target="_blank" rel="noopener noreferrer">Search YouTube for live streams of this event</a>, then paste the video link here.</p>
       <form id="jadd" class="qrow"><input type="text" id="jurl" placeholder="Paste a YouTube video link" aria-label="YouTube video link"><button class="btn" type="submit">Add</button></form>
     </div>`;
   };
