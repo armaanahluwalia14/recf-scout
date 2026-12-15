@@ -341,3 +341,12 @@ a.pin{align-items:center;text-decoration:none}
 .qrow #jurl{text-transform:none}
 .barrow .track i{background:var(--acc)}
 .barrow .track{border-radius:4px}
+
+/* jumper: video stays in view while you pick matches */
+.jstick{position:sticky;top:calc(62px + env(safe-area-inset-top,0px));z-index:6;background:var(--bg);padding:12px 0 8px}
+.nudge{display:flex;gap:4px;margin-top:8px}
+.nudge button{flex:1;padding:8px 0;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer;font-size:12.5px;font-variant-numeric:tabular-nums}
+.nudge button:hover{background:var(--soft)}
+.jday{margin:14px 0 4px;font-weight:600;color:var(--mute);font-size:12.5px;border-bottom:1px solid var(--line);padding-bottom:4px}
+.jrow.live{box-shadow:inset 3px 0 0 var(--acc);background:var(--soft)}
+@media(max-width:860px){.player{max-height:34vh}}
